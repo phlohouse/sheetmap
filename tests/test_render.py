@@ -10,7 +10,7 @@ import openpyxl
 from PIL import Image
 import yaml
 
-from sheetmap import Preview, Region, SheetMap, SheetmapError, check, load_map_file, render
+from sheetmap import Layout, Preview, Region, SheetMap, SheetmapError, check, load_map_file, render
 from sheetmap.addressing import parse_reference
 from sheetmap.cli import main
 
@@ -116,7 +116,7 @@ class RenderTest(unittest.TestCase):
         self.assertEqual(reviewed.count('class="range-review"'), 4)
         self.assertIn("Review summary", reviewed)
 
-    def test_pages_group_by_map_or_by_sheet(self):
+    def test_pages_lay_out_by_map_by_sheet_or_in_aligned_columns(self):
         second = self.tmp / "second.xlsx"
         second.write_bytes(self.workbook.read_bytes())
         maps = [
@@ -126,12 +126,18 @@ class RenderTest(unittest.TestCase):
         by_map = render(maps, self.tmp / "by_map.html").read_text()
         self.assertEqual(by_map.count("<section>"), 2)
         self.assertIn("<h2>first</h2>", by_map)
-        by_sheet = render(maps, self.tmp / "by_sheet.html", group="sheet").read_text()
+        by_sheet = render(maps, self.tmp / "by_sheet.html", layout=Layout(sections="sheet")).read_text()
         self.assertEqual(by_sheet.count("<section>"), 2)
         self.assertIn("<h2>Raw Data</h2>", by_sheet)
         self.assertEqual(by_sheet.count("<figure>"), 4)
-        with self.assertRaisesRegex(SheetmapError, "Group must be"):
-            render(maps, self.tmp / "bad.html", group="workbook")
+        aligned = render(maps, self.tmp / "aligned.html", layout=Layout(columns="map")).read_text()
+        self.assertEqual(aligned.count('class="column-head"'), 4)
+        self.assertEqual(aligned.count('class="grid"'), 2)
+        fitted = render(maps, self.tmp / "fit.html", layout=Layout(rows="sheet", columns="map", fit=True)).read_text()
+        self.assertIn('<main class="fit">', fitted)
+        self.assertRegex(fitted, r"grid-template-columns:max-content minmax\(0,\d+fr\) minmax\(0,\d+fr\)")
+        with self.assertRaisesRegex(SheetmapError, "sections must be"):
+            render(maps, self.tmp / "bad.html", layout=Layout(sections="workbook"))
 
     def test_images_hold_only_the_sheet(self):
         page = self.manifest(render([SheetMap(self.workbook, [Region("a", "A1")])], self.tmp / "small.html"))[0]
@@ -203,14 +209,25 @@ class MapFileTest(unittest.TestCase):
     def test_single_map_and_list_forms_resolve_workbooks_beside_the_file(self):
         single = {"workbook": "first.xlsx", "regions": [{"label": "assay_id", "ref": "B2"}]}
         loaded = load_map_file(self.write({**single, "review": True}))
-        self.assertEqual((loaded.title, loaded.review, loaded.group), (None, True, None))
+        self.assertEqual((loaded.title, loaded.review, loaded.layout), (None, True, None))
         self.assertEqual(loaded.maps[0].workbook, self.tmp / "first.xlsx")
         loaded = load_map_file(
-            self.write({"title": "Assays", "group": "sheet", "maps": [single, {**single, "key": "again"}]})
+            self.write(
+                {"title": "Assays", "layout": {"columns": "map", "fit": True}, "maps": [single, {**single, "key": "b"}]}
+            )
         )
-        self.assertEqual((loaded.title, loaded.group, len(loaded.maps)), ("Assays", "sheet", 2))
-        with self.assertRaisesRegex(SheetmapError, "group must be"):
-            load_map_file(self.write({**single, "group": "workbook"}))
+        self.assertEqual((loaded.title, len(loaded.maps)), ("Assays", 2))
+        self.assertEqual(loaded.layout, Layout(columns="map", fit=True))
+        cells = load_map_file(self.write({**single, "layout": {"cells": [["first/Summary", None]]}})).layout.cells
+        self.assertEqual(cells, [["first/Summary", None]])
+        for layout, message in (
+            ({"columns": "workbook"}, "columns must be"),
+            ({"rows": "map", "columns": "map"}, "same dimension twice"),
+            ({"colums": "map"}, "unknown setting colums"),
+            ({"wrap": "two"}, "whole number"),
+        ):
+            with self.subTest(layout), self.assertRaisesRegex(SheetmapError, message):
+                load_map_file(self.write({**single, "layout": layout}))
 
     def test_tables_preview_details_and_scope(self):
         [sheet_map] = load_map_file(
@@ -238,6 +255,22 @@ class MapFileTest(unittest.TestCase):
         self.assertIn("range-review", (self.tmp / "map.html").read_text())
         self.assertEqual(run_cli([str(path), "--no-review"])[0], 0)
         self.assertNotIn("range-review", (self.tmp / "map.html").read_text())
+
+    def test_cli_layout_flags_override_the_file(self):
+        path = self.write(
+            {
+                "layout": {"cells": [["first/Summary"]]},
+                "workbook": "first.xlsx",
+                "regions": [{"label": "a", "ref": "B2"}],
+            }
+        )
+        self.assertEqual(run_cli([str(path), "--columns", "sheet", "--fit"])[0], 0)
+        html = (self.tmp / "map.html").read_text()
+        self.assertIn('class="column-head">Summary<', html)
+        self.assertIn('<main class="fit">', html)
+        code, _, err = run_cli([str(path), "--wrap", "0"])
+        self.assertEqual(code, 1)
+        self.assertIn("wrap must be at least 1", err)
 
     def test_misspelt_settings_are_rejected(self):
         with self.assertRaisesRegex(SheetmapError, "unknown setting colums"):

@@ -1,12 +1,14 @@
 """Draw labelled cell ranges over Excel worksheets as PNGs and a standalone HTML page."""
 
 import argparse
+from dataclasses import replace
 from pathlib import Path
 import sys
 
 from sheetmap.errors import SheetmapError
+from sheetmap.layout import DIMENSIONS, SECTION_CHOICES, Layout
 from sheetmap.model import MapFile, load_map_file
-from sheetmap.render import GROUPS, check, render
+from sheetmap.render import check, render
 
 
 def _load(paths: list[Path]) -> MapFile:
@@ -15,7 +17,7 @@ def _load(paths: list[Path]) -> MapFile:
     return MapFile(
         title=next((file.title for file in files if file.title), None),
         maps=[sheet_map for file in files for sheet_map in file.maps],
-        group=next((file.group for file in files if file.group), None),
+        layout=next((file.layout for file in files if file.layout), None),
         review=next((file.review for file in files if file.review is not None), None),
     )
 
@@ -48,11 +50,13 @@ def main(arguments: list[str] | None = None) -> None:
         "-o", "--output", type=Path, help="HTML output file; defaults to the map's name with .html (one map file only)"
     )
     parser.add_argument("--title", help="page title; defaults to the map file's title")
-    parser.add_argument(
-        "--group",
-        choices=GROUPS,
-        help="one section per map with its sheets side by side (default), "
-        "or one section per sheet with every map's copy side by side",
+    layout = parser.add_argument_group("layout", "override the map file's layout; see the README")
+    layout.add_argument("--sections", choices=SECTION_CHOICES, help="what each section of the page holds")
+    layout.add_argument("--rows", choices=DIMENSIONS, help="what each row of a section holds")
+    layout.add_argument("--columns", choices=DIMENSIONS, help="what each column holds, lined up down the page")
+    layout.add_argument("--wrap", type=int, metavar="N", help="flow images into N columns")
+    layout.add_argument(
+        "--fit", action=argparse.BooleanOptionalAction, help="scale images in grids to their column (default: off)"
     )
     parser.add_argument(
         "--review",
@@ -66,7 +70,17 @@ def main(arguments: list[str] | None = None) -> None:
     try:
         loaded = _load(args.maps)
         review = args.review if args.review is not None else bool(loaded.review)
-        group = args.group or loaded.group or "map"
-        print(render(loaded.maps, output, title=args.title or loaded.title, group=group, review=review))
+        overrides = {
+            name: getattr(args, name)
+            for name in ("sections", "rows", "columns", "wrap", "fit")
+            if getattr(args, name) is not None
+        }
+        if {"rows", "columns", "wrap"} & set(overrides):
+            # Naming an arrangement on the command line replaces the file's arrangement, not just one axis.
+            base = replace(loaded.layout or Layout(), rows=None, columns=None, wrap=None, cells=None)
+        else:
+            base = loaded.layout or Layout()
+        page_layout = replace(base, **overrides)
+        print(render(loaded.maps, output, title=args.title or loaded.title, layout=page_layout, review=review))
     except (SheetmapError, OSError) as error:
         parser.exit(1, f"Map failed: {error}\n")

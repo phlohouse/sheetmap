@@ -10,6 +10,7 @@ import yaml
 
 from sheetmap.addressing import parse_reference
 from sheetmap.errors import SheetmapError
+from sheetmap.layout import Layout, check_layout
 
 
 KINDS = ("cell", "range", "list", "table")
@@ -114,15 +115,16 @@ def validate(sheet_map: SheetMap) -> None:
 
 @dataclass(frozen=True)
 class MapFile:
-    """A map file's maps and page settings. ``group`` and ``review`` are ``None`` when the file leaves them out."""
+    """A map file's maps and page settings. ``layout`` and ``review`` are ``None`` when the file leaves them out."""
 
     title: str | None
     maps: list[SheetMap]
-    group: str | None = None
+    layout: Layout | None = None
     review: bool | None = None
 
 
-_PAGE_KEYS = {"group", "review"}
+_PAGE_KEYS = {"layout", "review"}
+_LAYOUT_KEYS = {"sections", "rows", "columns", "wrap", "fit", "cells"}
 _FILE_KEYS = {"title", "maps"} | _PAGE_KEYS
 _MAP_KEYS = {"workbook", "regions", "title", "subtitle", "key", "details", "scope", "preview"}
 _REGION_KEYS = {"label", "ref", "kind", "columns", "rows", "colour"}
@@ -132,7 +134,7 @@ def load_map_file(path: str | Path) -> MapFile:
     """Read a YAML map file. Workbook paths resolve relative to the file.
 
     The file holds either one map at the top level, or ``maps:`` with a list of them and an optional
-    page ``title``. Either form can set ``group`` and ``review`` for the page.
+    page ``title``. Either form can set ``layout`` and ``review`` for the page.
     """
     path = Path(path)
     try:
@@ -151,14 +153,41 @@ def load_map_file(path: str | Path) -> MapFile:
         _known(data, _MAP_KEYS | _PAGE_KEYS, path)
         page = {key: data[key] for key in _PAGE_KEYS if key in data}
         entries = [{key: value for key, value in data.items() if key not in _PAGE_KEYS}]
-    if page.get("group") not in (None, "map", "sheet"):
-        raise SheetmapError(f"{path}: group must be map or sheet")
     if page.get("review") not in (None, True, False):
         raise SheetmapError(f"{path}: review must be true or false")
     maps = [_map_from(entry, path) for entry in entries]
     for sheet_map in maps:
         validate(sheet_map)
-    return MapFile(page.get("title"), maps, page.get("group"), page.get("review"))
+    layout = _layout_from(page["layout"], path) if "layout" in page else None
+    return MapFile(page.get("title"), maps, layout, page.get("review"))
+
+
+def _layout_from(data: Any, path: Path) -> Layout:
+    if not isinstance(data, dict):
+        raise SheetmapError(f"{path}: layout must be a mapping")
+    _known(data, _LAYOUT_KEYS, path)
+    if "wrap" in data and not isinstance(data["wrap"], int):
+        raise SheetmapError(f"{path}: layout wrap must be a whole number")
+    if "fit" in data and not isinstance(data["fit"], bool):
+        raise SheetmapError(f"{path}: layout fit must be true or false")
+    cells = data.get("cells")
+    if cells is not None:
+        if not isinstance(cells, list) or not all(isinstance(row, list) for row in cells):
+            raise SheetmapError(f"{path}: layout cells must be a list of rows")
+        cells = [[None if cell is None else str(cell) for cell in row] for row in cells]
+    layout = Layout(
+        sections=str(data.get("sections", "auto")),
+        rows=data.get("rows"),
+        columns=data.get("columns"),
+        wrap=data.get("wrap"),
+        fit=data.get("fit", False),
+        cells=cells,
+    )
+    try:
+        check_layout(layout)
+    except SheetmapError as error:
+        raise SheetmapError(f"{path}: {error}") from error
+    return layout
 
 
 def _map_from(entry: Any, path: Path) -> SheetMap:

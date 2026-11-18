@@ -27,8 +27,10 @@ jobs:
       - name: Test
         run: uv run --no-sync python -m unittest discover -s tests -v
       - name: Check the example map
-        run: uv run --no-sync sheetmap check examples/lab/map.yaml
-      - name: Render the example map
-        run: uv run --no-sync sheetmap examples/lab/map.yaml
+        run: uv run --no-sync sheetmap check examples/lab/map.yaml examples/lab/compare.yaml
+      - name: Render the example maps
+        run: |
+          uv run --no-sync sheetmap examples/lab/map.yaml
+          uv run --no-sync sheetmap examples/lab/compare.yaml
       - name: Build the wheel
         run: uv build --wheel --out-dir dist

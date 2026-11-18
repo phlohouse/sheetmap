@@ -1,9 +1,10 @@
-"""The standalone page: sheet images grouped by map or by sheet, with optional review tools."""
+"""The standalone page: sheet images laid out in sections and grids, with optional review tools."""
 
 import base64
-from dataclasses import dataclass, field
 from html import escape
 import json
+
+from sheetmap.layout import Grid, Slot, join
 
 
 GENERATOR = '<meta name="generator" content="sheetmap">'
@@ -133,9 +134,17 @@ color:var(--muted)}
 .legend li{display:flex;align-items:center;gap:6px}
 .swatch{width:12px;height:12px;border-radius:3px;border:2px solid;display:inline-block}
 section{margin:0 0 40px}
-section>.meta{margin-bottom:14px}
-.gallery{display:flex;flex-wrap:wrap;gap:24px;align-items:flex-start;margin-top:14px}
-figure{margin:0;max-width:100%;background:white;border:1px solid var(--line);border-radius:8px;
+section>h2{margin-bottom:14px}
+.scroll{overflow-x:auto;padding-bottom:4px}
+.gallery{display:flex;flex-wrap:wrap;gap:24px;align-items:flex-start}
+.grid{display:grid;gap:24px;align-items:start}
+.grid>*{min-width:0}
+.column-head,.row-head{font-weight:600;font-size:14px;color:var(--ink)}
+.column-head{align-self:end;padding:0 2px}
+.row-head{padding:12px 2px 0;position:sticky;left:0}
+.gap{border:1px dashed var(--line);border-radius:8px;padding:16px;color:var(--muted);font-size:13px;
+text-align:center}
+figure{margin:0;max-width:100%;justify-self:start;background:white;border:1px solid var(--line);border-radius:8px;
 box-shadow:0 1px 2px #0f172a0d;overflow:hidden}
 figcaption{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px;padding:10px 14px;
 border-bottom:1px solid var(--line)}
@@ -143,7 +152,9 @@ figcaption strong{font-size:15px}figcaption span{color:var(--muted);font-size:13
 .frame{overflow-x:auto}
 .sheet-image{position:relative}
 img{display:block;max-width:none}
-@media print{body{background:white}main{padding:0}figure{break-inside:avoid;box-shadow:none}}
+.fit img{width:100%;height:auto}
+.grid>.column-head{margin-bottom:-12px}
+@media print{body{background:white}main{padding:0}figure{break-inside:avoid;box-shadow:none}.scroll{overflow:visible}}
 """
 
 REVIEW_STYLES = """
@@ -172,52 +183,18 @@ padding:12px}
 """
 
 
-@dataclass
-class Figure:
-    """One sheet image and what the page says about it."""
-
-    map_key: str
-    map_title: str
-    subtitle: str | None
-    workbook: str
-    sheet: str
-    png: bytes
-    width: int
-    height: int
-    regions: int
-    rows: int
-    cols: int
-    rows_cut: bool
-    cols_cut: bool
-    buttons: list[str] = field(default_factory=list)
-
-
-def render_page(
-    title: str,
-    figures: list[Figure],
-    *,
-    group: str,
-    legend: dict[str, str],
-    storage_key: str | None,
-) -> str:
+def render_page(title: str, grids: list[Grid], *, fit: bool, legend: dict[str, str], storage_key: str | None) -> str:
     """Build the page. ``storage_key`` turns on the review tools; ``None`` leaves the page without script."""
+    figures = [slot.figure for grid in grids for row in grid.rows for slot in row if slot]
     maps = list(dict.fromkeys(figure.map_key for figure in figures))
     workbooks = list(dict.fromkeys(figure.workbook for figure in figures))
-    sections = []
-    if group == "sheet":
-        for sheet in dict.fromkeys(figure.sheet for figure in figures):
-            members = [figure for figure in figures if figure.sheet == sheet]
-            sections.append(_section(sheet, None, [(_map_name(figure), figure) for figure in members]))
-        meta = [_count(len(maps), "map"), ", ".join(workbooks)]
+    if len(maps) == 1:
+        meta = join(figures[0].subtitle, figures[0].workbook)
     else:
-        single = len(maps) == 1
-        for key in maps:
-            members = [figure for figure in figures if figure.map_key == key]
-            first = members[0]
-            about = _join(first.subtitle, first.workbook)
-            heading = None if single and first.map_title == title else first.map_title
-            sections.append(_section(heading, None if single else about, [(f.sheet, f) for f in members]))
-        meta = [about] if single else [_count(len(maps), "map"), ", ".join(workbooks)]
+        meta = join(f"{len(maps)} maps", ", ".join(workbooks))
+    # A single section named like the page needs no heading of its own.
+    if len(grids) == 1 and grids[0].heading in (title, figures[0].map_name if len(maps) == 1 else None):
+        grids[0].heading = None
     swatches = "".join(
         f'<li><span class="swatch" style="border-color:{colour};background:{colour}29"></span>{escape(kind)}</li>'
         for kind, colour in legend.items()
@@ -228,43 +205,63 @@ def render_page(
         f'<!doctype html><html lang="en"><meta charset="utf-8">{GENERATOR}'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
         f"<title>{escape(title)}</title><style>{STYLES}{REVIEW_STYLES if review else ''}</style>"
-        f'<main><header><h1>{escape(title)}</h1><p class="meta">{escape(_join(*meta))}</p>'
+        f'<main{' class="fit"' if fit else ""}><header><h1>{escape(title)}</h1><p class="meta">{escape(meta)}</p>'
         f'<ul class="legend" aria-label="Region kinds">{swatches}</ul></header>'
-        f"{''.join(sections)}</main>{REVIEW_UI if review else ''}{script}</html>\n"
+        f"{''.join(_section(grid, fit) for grid in grids)}</main>{REVIEW_UI if review else ''}{script}</html>\n"
     )
 
 
-def _section(heading: str | None, about: str | None, items: list[tuple[str, Figure]]) -> str:
-    parts = []
-    if heading:
-        parts.append(f"<h2>{escape(heading)}</h2>")
-    if about:
-        parts.append(f'<p class="meta">{escape(about)}</p>')
-    parts.append('<div class="gallery">' + "".join(_figure(name, figure) for name, figure in items) + "</div>")
-    return "<section>" + "".join(parts) + "</section>"
+def _section(grid: Grid, fit: bool) -> str:
+    heading = f"<h2>{escape(grid.heading)}</h2>" if grid.heading else ""
+    if grid.flow:
+        # Flowing images keep their full size; fit applies to grids, where columns set the width.
+        body = '<div class="gallery">' + "".join(_figure(slot, False) for slot in grid.rows[0] if slot) + "</div>"
+        return f"<section>{heading}{body}</section>"
+    widths = grid.column_widths
+    # Fitted columns share the window in proportion to their full widths, so every image scales alike.
+    tracks = [f"minmax(0,{width}fr)" if fit else f"minmax({width}px,max-content)" for width in widths]
+    if grid.row_headers is not None:
+        tracks.insert(0, "max-content")
+    cells = []
+    if grid.column_headers is not None:
+        if grid.row_headers is not None:
+            cells.append("<div></div>")
+        cells.extend(f'<div class="column-head">{escape(name)}</div>' for name in grid.column_headers)
+    for index, row in enumerate(grid.rows):
+        if grid.row_headers is not None:
+            cells.append(f'<div class="row-head">{escape(grid.row_headers[index])}</div>')
+        for column, slot in enumerate(row):
+            if slot:
+                cells.append(_figure(slot, fit, widths[column]))
+            elif grid.gaps_say:
+                cells.append(f'<div class="gap">{escape(grid.gaps_say)}</div>')
+            else:
+                cells.append("<div></div>")
+    grid_html = f'<div class="grid" style="grid-template-columns:{" ".join(tracks)}">{"".join(cells)}</div>'
+    return f'<section>{heading}<div class="scroll">{grid_html}</div></section>'
 
 
-def _figure(name: str, figure: Figure) -> str:
+def _figure(slot: Slot, fit: bool, column_width: int = 0) -> str:
+    figure = slot.figure
     notes = [_count(figure.regions, "region")]
     cut = [_count(figure.rows, "row")] * figure.rows_cut + [_count(figure.cols, "column")] * figure.cols_cut
     if cut:
         notes.append("preview of the first " + " and ".join(cut))
+    caption = f"<strong>{escape(slot.caption)}</strong>" if slot.caption else ""
     encoded = base64.b64encode(figure.png).decode("ascii")
     alt = escape(f"{figure.sheet} with highlighted and labelled ranges", quote=True)
+    # Review buttons are placed in percentages, so they stay on their labels when an image is scaled.
+    if fit:
+        figure_style = f' style="width:{figure.width / column_width * 100:.4f}%;max-width:{figure.width + 2}px"'
+        size = "width:100%"
+    else:
+        figure_style, size = "", f"width:{figure.width}px"
     return (
-        f"<figure><figcaption><strong>{escape(name)}</strong><span>{escape(_join(*notes))}</span></figcaption>"
-        f'<div class="frame"><div class="sheet-image" style="width:{figure.width}px">'
+        f"<figure{figure_style}><figcaption>{caption}<span>{escape(join(*notes))}</span></figcaption>"
+        f'<div class="frame"><div class="sheet-image" style="{size}">'
         f'<img src="data:image/png;base64,{encoded}" width="{figure.width}" height="{figure.height}" alt="{alt}">'
         f"{''.join(figure.buttons)}</div></div></figure>"
     )
-
-
-def _map_name(figure: Figure) -> str:
-    return _join(figure.map_title, figure.subtitle)
-
-
-def _join(*parts: str | None) -> str:
-    return " · ".join(part for part in parts if part)
 
 
 def _count(number: int, noun: str) -> str:

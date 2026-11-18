@@ -17,11 +17,9 @@ from openpyxl.workbook import Workbook
 from sheetmap.addressing import area_text
 from sheetmap.draw import COLOURS, SheetImage, load_fonts, place, render_sheet
 from sheetmap.errors import SheetmapError
+from sheetmap.layout import Figure, Layout, arrange, check_layout
 from sheetmap.model import SheetMap, validate
-from sheetmap.page import GENERATOR, Figure, render_page
-
-
-GROUPS = ("map", "sheet")
+from sheetmap.page import GENERATOR, render_page
 
 
 def render(
@@ -29,20 +27,19 @@ def render(
     output: str | Path,
     title: str | None = None,
     *,
-    group: str = "map",
+    layout: Layout | None = None,
     review: bool = False,
 ) -> Path:
     """Write ``output`` (an .html file) and ``<stem>_assets/`` holding a PNG per sheet and ``manifest.json``.
 
-    ``group="map"`` gives each map a section with its sheets side by side; ``group="sheet"`` gives each
-    sheet name a section with that sheet from every map side by side, to compare examples. ``review``
-    adds clickable labels and a summary of requested changes.
+    ``layout`` arranges the images; by default each map gets a section with its sheets side by side.
+    See ``sheetmap.Layout``. ``review`` adds clickable labels and a summary of requested changes.
 
     Only sheets with regions are drawn. Formula cells show their saved values. Workbooks are opened for
     reading and never saved. An existing HTML file is replaced only if sheetmap wrote it.
     """
-    if group not in GROUPS:
-        raise SheetmapError(f"Group must be one of {', '.join(GROUPS)}, not {group!r}")
+    layout = layout or Layout()
+    check_layout(layout)
     output = Path(output)
     if output.suffix.lower() != ".html":
         raise SheetmapError("Output must be an .html file")
@@ -69,7 +66,8 @@ def render(
     if review:
         storage_key = "sheetmap-review-" + hashlib.sha256(str(output.resolve()).encode()).hexdigest()[:16]
     legend = {kind: colour for kind, colour in COLOURS.items() if kind in kinds}
-    page = render_page(page_title, figures, group=group, legend=legend, storage_key=storage_key)
+    grids = arrange(figures, layout)
+    page = render_page(page_title, grids, fit=layout.fit, legend=legend, storage_key=storage_key)
     output.write_text(page, encoding="utf-8")
     (assets / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     return output

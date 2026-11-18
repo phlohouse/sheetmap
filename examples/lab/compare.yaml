@@ -1,0 +1,23 @@
+# Compare two months of the same report. Each month gets a column, lined up all the way down the
+# page; sections default to the dimension the columns leave free, so each sheet gets a section.
+title: Lab reports by month
+layout:
+  columns: map
+maps:
+  - title: January
+    workbook: january.xlsx
+    preview: &preview
+      Raw_Data: {rows: 12, columns: 6}
+    regions: &regions
+      - {label: patient, ref: "Report!B3"}
+      - {label: collected, ref: "Report!B4"}
+      - {label: reviewer, ref: "Report!B5"}
+      - label: results
+        ref: "Report!A7:D"
+        columns: {A: sample_id, C: analyte, D: value}
+      - {label: flags, ref: "Report!F8:F", kind: list}
+      - {label: signals, ref: "Raw_Data!A1:D", kind: table}
+  - title: February
+    workbook: february.xlsx
+    preview: *preview
+    regions: *regions

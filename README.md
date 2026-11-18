@@ -66,7 +66,7 @@ A region can also take:
 
 A label for one cell of a merged block highlights the whole block.
 
-A map file can set `group` and `review` for the page, as described below. A map can also take:
+A map file can set `layout` and `review` for the page, as described below. A map can also take:
 
 - `title` and `subtitle`, shown above each image. The title defaults to the workbook's name.
 - `key`, which tells apart two maps with the same title. It defaults to the title and workbook name.
@@ -92,14 +92,61 @@ You can also pass several map files: `sheetmap a.yaml b.yaml -o reports.html`.
 
 ## Lay out the page
 
-By default each map gets a section, with its sheets side by side. To compare examples, group by
-sheet instead: each sheet name gets a section, with that sheet from every map side by side.
+Every image has two dimensions: the **map** it belongs to and the **sheet** it shows. A `layout`
+block in the map file says which dimension forms the sections of the page, which forms the rows and
+which forms the columns. Each dimension can be used once.
 
-```bash
-uv run sheetmap reports.yaml --group sheet
+```yaml
+layout:
+  sections: sheet   # auto (the default), none, map or sheet
+  rows: sheet       # map or sheet
+  columns: map      # map or sheet
+  wrap: 3           # flow into this many columns when rows and columns are not set
+  fit: true         # scale grids to the window
 ```
 
-Images keep their full size, so a row holds as many as the window has room for and wraps the rest.
+Some useful layouts:
+
+| Layout | Result |
+| --- | --- |
+| *(none)* | A section per map, with its sheets side by side while they fit |
+| `columns: map` | A section per sheet, with a column per map lined up down the page; good for comparing examples |
+| `columns: sheet` | A section per map, with a column per sheet lined up down the page |
+| `rows: sheet`, `columns: map` | One table: a row per sheet, a column per map, with headings on both |
+| `sections: none`, `wrap: 3` | Every image in one grid, three to a row |
+
+`sections: auto` uses whichever dimension the rows and columns leave free. When only one of `rows`
+and `columns` is set and a dimension is left over, it fills the other axis. A position with no image,
+such as a map without that sheet, shows a placeholder.
+
+Images keep their full size by default, and a wide grid scrolls sideways. With `fit: true`, a grid
+shares the window between its columns in proportion to their full widths, so every image is scaled by
+the same amount and text stays the same size across the page. Images are never enlarged. Images that
+flow, without rows, columns or `wrap`, always keep their full size.
+
+To place images by hand, give `cells` instead: rows of `map/sheet` references, where map is a map's
+`key` or `title`. Use `null` to leave a gap. Images you do not reference are left out.
+
+```yaml
+layout:
+  cells:
+    - [January/Report, February/Report]
+    - [January/Raw_Data, null]
+```
+
+`examples/lab/compare.yaml` compares January and February examples of the same report with
+`columns: map`, and uses YAML anchors so both months share one list of regions:
+
+```bash
+uv run sheetmap examples/lab/compare.yaml
+```
+
+The command line overrides the file's layout: `--sections`, `--rows`, `--columns`, `--wrap N` and
+`--fit`/`--no-fit`. Giving `--rows`, `--columns` or `--wrap` replaces the file's arrangement:
+
+```bash
+uv run sheetmap examples/lab/compare.yaml --rows sheet --columns map --fit
+```
 
 ## Review mappings
 
@@ -133,7 +180,7 @@ them only with people who may see that data.
 ## Use from Python
 
 ```python
-from sheetmap import Preview, Region, SheetMap, render
+from sheetmap import Layout, Preview, Region, SheetMap, render
 
 render(
     [
@@ -148,7 +195,7 @@ render(
         )
     ],
     "maps.html",
-    group="map",
+    layout=Layout(columns="map"),
     review=False,
 )
 ```
@@ -164,7 +211,7 @@ uv run python -m unittest discover -s tests -v
 uv run ruff check src tests
 ```
 
-`scripts/build_example.py` rebuilds the example workbook.
+`scripts/build_example.py` rebuilds the example workbooks.
 
 Text is drawn with DejaVu Sans or Arial when the system has one, and Pillow's built-in font
 otherwise, so images can differ slightly between machines.
