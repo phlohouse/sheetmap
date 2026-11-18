@@ -2,6 +2,7 @@
 
 import argparse
 from dataclasses import replace
+from importlib.metadata import version
 from pathlib import Path
 import sys
 
@@ -45,6 +46,7 @@ def main(arguments: list[str] | None = None) -> None:
         description=__doc__,
         epilog="Also: `sheetmap check MAP...` checks map files without writing anything.",
     )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {version('sheetmap')}")
     parser.add_argument("maps", nargs="+", type=Path, metavar="MAP", help="YAML map file; repeat to combine")
     parser.add_argument(
         "-o", "--output", type=Path, help="HTML output file; defaults to the map's name with .html (one map file only)"

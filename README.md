@@ -206,12 +206,25 @@ render(
 ## Development
 
 ```bash
-uv sync
-uv run python -m unittest discover -s tests -v
-uv run ruff check src tests
+make install   # uv sync
+make test
+make lint
 ```
 
 `scripts/build_example.py` rebuilds the example workbooks.
 
 Text is drawn with DejaVu Sans or Arial when the system has one, and Pillow's built-in font
 otherwise, so images can differ slightly between machines.
+
+## Releasing
+
+Versions come from git tags. To release from a clean `main`:
+
+```bash
+make release-check VERSION=0.1.0   # build locally at that version without tagging
+make release VERSION=0.1.0         # tag v0.1.0 and push it
+```
+
+Pushing the tag runs the publish workflow. It reruns CI, builds the sdist and wheel, uploads them to
+PyPI through trusted publishing (the `pypi` environment), and creates a GitHub release with the
+built files attached.

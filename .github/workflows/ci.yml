@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  # The publish workflow runs these checks before it builds a release.
+  workflow_call:
 
 permissions:
   contents: read
@@ -17,6 +19,9 @@ jobs:
         python: ["3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The version comes from the latest tag.
+          fetch-depth: 0
       - uses: astral-sh/setup-uv@v6
       - name: Install
         run: uv sync --locked --python ${{ matrix.python }}
@@ -26,11 +31,13 @@ jobs:
         run: uv run --no-sync ruff format --check src tests scripts
       - name: Test
         run: uv run --no-sync python -m unittest discover -s tests -v
-      - name: Check the example map
+      - name: Check the example maps
         run: uv run --no-sync sheetmap check examples/lab/map.yaml examples/lab/compare.yaml
       - name: Render the example maps
         run: |
           uv run --no-sync sheetmap examples/lab/map.yaml
           uv run --no-sync sheetmap examples/lab/compare.yaml
-      - name: Build the wheel
-        run: uv build --wheel --out-dir dist
+      - name: Build
+        run: uv build --out-dir dist
+      - name: Check the wheel installs and runs
+        run: uv run --isolated --no-project --with dist/*.whl sheetmap check examples/lab/map.yaml

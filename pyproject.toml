@@ -1,13 +1,27 @@
 [build-system]
-requires = ["setuptools>=80"]
-build-backend = "setuptools.build_meta"
+requires = ["hatchling", "hatch-vcs"]
+build-backend = "hatchling.build"
 
 [project]
 name = "sheetmap"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Draw labelled cell ranges over Excel worksheets as PNGs and a standalone review page"
 readme = "README.md"
 requires-python = ">=3.12"
+license = "MIT"
+authors = [{ name = "Phlo House" }]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Topic :: File Formats",
+  "Topic :: Office/Business :: Financial :: Spreadsheet",
+  "Typing :: Typed",
+]
+keywords = ["excel", "openpyxl", "spreadsheet", "visualisation", "review"]
 dependencies = [
   "openpyxl>=3.1,<4",
   "Pillow>=10.1,<13",
@@ -21,15 +35,23 @@ dev = ["ruff>=0.16"]
 sheetmap = "sheetmap.cli:main"
 
 [project.urls]
+Homepage = "https://github.com/phlohouse/sheetmap"
 Repository = "https://github.com/phlohouse/sheetmap"
+Issues = "https://github.com/phlohouse/sheetmap/issues"
 
-[tool.setuptools]
-include-package-data = false
+[tool.hatch.build.targets.wheel]
+packages = ["src/sheetmap"]
 
-[tool.setuptools.packages.find]
-where = ["src"]
-include = ["sheetmap"]
-namespaces = false
+[tool.hatch.build.targets.sdist]
+include = ["src", "tests", "examples/lab/*.yaml", "examples/lab/*.xlsx", "scripts", "README.md"]
+
+[tool.hatch.version]
+source = "vcs"
+tag-pattern = "^v(?P<version>.+)$"
+fallback-version = "0.0.0"
+
+[tool.hatch.version.raw-options]
+version_scheme = "no-guess-dev"
 
 [tool.ruff]
 line-length = 120

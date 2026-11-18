@@ -167,7 +167,6 @@ wheels = [
 
 [[package]]
 name = "sheetmap"
-version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "openpyxl" },
