@@ -112,16 +112,27 @@ def validate(sheet_map: SheetMap) -> None:
             raise SheetmapError(f"Preview for sheet {sheet!r} needs at least one row and column")
 
 
-_FILE_KEYS = {"title", "maps"}
+@dataclass(frozen=True)
+class MapFile:
+    """A map file's maps and page settings. ``group`` and ``review`` are ``None`` when the file leaves them out."""
+
+    title: str | None
+    maps: list[SheetMap]
+    group: str | None = None
+    review: bool | None = None
+
+
+_PAGE_KEYS = {"group", "review"}
+_FILE_KEYS = {"title", "maps"} | _PAGE_KEYS
 _MAP_KEYS = {"workbook", "regions", "title", "subtitle", "key", "details", "scope", "preview"}
 _REGION_KEYS = {"label", "ref", "kind", "columns", "rows", "colour"}
 
 
-def load_map_file(path: str | Path) -> tuple[str | None, list[SheetMap]]:
+def load_map_file(path: str | Path) -> MapFile:
     """Read a YAML map file. Workbook paths resolve relative to the file.
 
-    The file holds either one map at the top level, or ``maps:`` with a list of them, and an optional
-    page ``title``.
+    The file holds either one map at the top level, or ``maps:`` with a list of them and an optional
+    page ``title``. Either form can set ``group`` and ``review`` for the page.
     """
     path = Path(path)
     try:
@@ -135,14 +146,19 @@ def load_map_file(path: str | Path) -> tuple[str | None, list[SheetMap]]:
         entries = data["maps"]
         if not isinstance(entries, list) or not entries:
             raise SheetmapError(f"{path}: maps must be a non-empty list")
+        page = data
     else:
-        _known(data, _MAP_KEYS, path)
-        entries = [data]
-        data = {}
+        _known(data, _MAP_KEYS | _PAGE_KEYS, path)
+        page = {key: data[key] for key in _PAGE_KEYS if key in data}
+        entries = [{key: value for key, value in data.items() if key not in _PAGE_KEYS}]
+    if page.get("group") not in (None, "map", "sheet"):
+        raise SheetmapError(f"{path}: group must be map or sheet")
+    if page.get("review") not in (None, True, False):
+        raise SheetmapError(f"{path}: review must be true or false")
     maps = [_map_from(entry, path) for entry in entries]
     for sheet_map in maps:
         validate(sheet_map)
-    return data.get("title"), maps
+    return MapFile(page.get("title"), maps, page.get("group"), page.get("review"))
 
 
 def _map_from(entry: Any, path: Path) -> SheetMap:

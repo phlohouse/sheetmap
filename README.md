@@ -2,8 +2,9 @@
 
 Draw labelled cell ranges over Excel worksheets. Each mapped sheet becomes a PNG showing its
 contents, fills, borders and merged cells, with every region outlined and tagged with its label.
-The PNGs are gathered into one standalone HTML page where reviewers can click a label to ask for
-a range to be removed or changed, then copy a summary of their requests.
+The PNGs are gathered into one standalone HTML page, side by side where they fit. With `--review`,
+readers can also click a label to ask for a range to be removed or changed, then copy a summary of
+their requests.
 
 Use it to check that a parser, schema or extraction reads the cells you think it does, and to
 let someone who knows the workbook review those choices without reading code.
@@ -65,7 +66,7 @@ A region can also take:
 
 A label for one cell of a merged block highlights the whole block.
 
-A map can also take:
+A map file can set `group` and `review` for the page, as described below. A map can also take:
 
 - `title` and `subtitle`, shown above each image. The title defaults to the workbook's name.
 - `key`, which tells apart two maps with the same title. It defaults to the title and workbook name.
@@ -74,6 +75,9 @@ A map can also take:
 - `details`, extra lines added to each review request, such as a schema path or version.
 - `scope`, text for a checkbox reviewers can tick to say a request applies more widely, for
   example `Apply to every version of this schema`.
+
+The page states each map's title once, and captions each image with its sheet, its number of regions
+and any preview limit. The PNGs hold only the sheet, so they can be used on their own.
 
 To put several workbooks on one page, list them under `maps:`, with an optional page `title`:
 
@@ -85,6 +89,30 @@ maps:
 ```
 
 You can also pass several map files: `sheetmap a.yaml b.yaml -o reports.html`.
+
+## Lay out the page
+
+By default each map gets a section, with its sheets side by side. To compare examples, group by
+sheet instead: each sheet name gets a section, with that sheet from every map side by side.
+
+```bash
+uv run sheetmap reports.yaml --group sheet
+```
+
+Images keep their full size, so a row holds as many as the window has room for and wraps the rest.
+
+## Review mappings
+
+Review tools are off by default. Turn them on with `--review`, or `review: true` in the map file;
+`--no-review` overrides the file.
+
+```bash
+uv run sheetmap examples/lab/map.yaml --review
+```
+
+Each label then opens a dialogue for marking the range for removal or proposing a replacement,
+with a note. **Review summary** collects the requests as text to copy. Requests are kept in the
+browser's storage where it is available, and they change nothing in the workbooks or maps.
 
 ## Output
 
@@ -99,9 +127,8 @@ their resolved areas and their axis labels.
 - An existing HTML file is replaced only if sheetmap wrote it. PNGs from earlier runs with other
   names are left in place.
 
-Review requests are kept in the browser's storage where it is available. They change nothing in the
-workbooks or maps. The page and PNGs contain the workbook's contents, so share them only with people
-who may see that data.
+Without `--review` the page has no script. The page and PNGs contain the workbooks' contents, so share
+them only with people who may see that data.
 
 ## Use from Python
 
@@ -121,11 +148,13 @@ render(
         )
     ],
     "maps.html",
+    group="map",
+    review=False,
 )
 ```
 
 `sheetmap.check(maps)` checks maps against their workbooks without writing anything, and
-`sheetmap.load_map_file(path)` reads a map file. Problems raise `sheetmap.SheetmapError`.
+`sheetmap.load_map_file(path)` reads a map file into a `MapFile` holding its maps and page settings. Problems raise `sheetmap.SheetmapError`.
 
 ## Development
 

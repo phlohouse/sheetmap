@@ -16,7 +16,7 @@ from sheetmap.model import Preview, Region, SheetMap
 
 COLOURS = {"cell": "#b45309", "range": "#7c3aed", "list": "#0f766e", "table": "#2563eb"}
 ROW_HEADER_WIDTH = 46.0
-HEADER_BOTTOM = 112.0
+COLUMN_BAR = 24.0
 TAG_HEIGHT = 21
 LINE_HEIGHT = 14
 
@@ -56,17 +56,20 @@ class SheetImage:
     tags: list[Tag]
     values_drawn: int
     truncated: bool
+    rows: int
+    cols: int
+    rows_cut: bool
+    cols_cut: bool
 
 
 @dataclass(frozen=True)
 class Fonts:
     regular: ImageFont.ImageFont
     bold: ImageFont.ImageFont
-    title: ImageFont.ImageFont
 
 
 def load_fonts() -> Fonts:
-    return Fonts(_font(11), _font(11, bold=True), _font(21))
+    return Fonts(_font(11), _font(11, bold=True))
 
 
 def _font(size: int, bold: bool = False):
@@ -173,7 +176,8 @@ class _Layout:
     lanes: dict[int, list[list[tuple[float, float, Placed]]]]
     width: int
     height: int
-    truncated: bool
+    rows_cut: bool
+    cols_cut: bool
 
 
 def _layout(sheet: Worksheet, regions: list[Placed], preview: Preview | None, fonts: Fonts) -> _Layout:
@@ -186,7 +190,7 @@ def _layout(sheet: Worksheet, regions: list[Placed], preview: Preview | None, fo
     else:
         rows = max(max(p.area[3] for p in regions) + 2, source_rows)
     cols = max(max(p.area[2] for p in regions) + 1, min(source_cols, preview.columns) if preview else source_cols)
-    truncated = bool(preview) and (source_rows > rows or source_cols > cols)
+    rows_cut, cols_cut = bool(preview) and source_rows > rows, bool(preview) and source_cols > cols
 
     x = [ROW_HEADER_WIDTH]
     for col in range(1, cols + 1):
@@ -218,7 +222,7 @@ def _layout(sheet: Worksheet, regions: list[Placed], preview: Preview | None, fo
             axis_heights[label.row] = max(axis_heights.get(label.row, 0), len(label.lines) * LINE_HEIGHT + 10)
 
     tops, bottoms, tag_tops, axis_tops = {}, {}, {}, {}
-    cursor = HEADER_BOTTOM
+    cursor = COLUMN_BAR
     for row in range(1, rows + 1):
         tag_tops[row] = cursor
         cursor += len(lanes.get(row, [])) * TAG_HEIGHT + (5 if row in lanes else 0)
@@ -228,9 +232,21 @@ def _layout(sheet: Worksheet, regions: list[Placed], preview: Preview | None, fo
         cursor += max(24, min(72, (sheet.row_dimensions[row].height or 18) * 1.3))
         bottoms[row] = cursor
     widest_tag = max(end for row_lanes in lanes.values() for lane in row_lanes for _, end, _ in lane)
-    width = int(max(x[-1] + 14, widest_tag + 12, 820))
+    width = int(max(x[-1] + 1, widest_tag + 4))
     return _Layout(
-        rows, cols, x, tops, bottoms, tag_tops, axis_tops, axis_heights, lanes, width, int(cursor + 24), truncated
+        rows,
+        cols,
+        x,
+        tops,
+        bottoms,
+        tag_tops,
+        axis_tops,
+        axis_heights,
+        lanes,
+        width,
+        int(cursor + 1),
+        rows_cut,
+        cols_cut,
     )
 
 
@@ -254,19 +270,10 @@ def render_sheet(sheet: Worksheet, regions: list[Placed], sheet_map: SheetMap, f
     image = Image.new("RGB", (layout.width, layout.height), "white")
     draw = ImageDraw.Draw(image, "RGBA")
 
-    count = len(regions)
-    caption = [part for part in (sheet_map.resolved_title, sheet_map.subtitle) if part]
-    caption.append(f"{count} region" + ("" if count == 1 else "s"))
-    note = "Workbook contents · labels mark the highlighted ranges"
-    if layout.truncated:
-        note += " · preview around the mapped cells"
-    draw.text((12, 10), sheet.title, font=fonts.title, fill="#0f172a")
-    draw.text((12, 43), " · ".join(caption), font=fonts.regular, fill="#475569")
-    draw.text((12, 65), note, font=fonts.regular, fill="#64748b")
-
-    draw.rectangle((0, 89, x[-1], HEADER_BOTTOM - 1), fill="#f1f5f9")
+    # Titles and captions belong to the page, so the image holds only the sheet.
+    draw.rectangle((0, 0, x[-1], COLUMN_BAR - 1), fill="#f1f5f9")
     for col in range(1, layout.cols + 1):
-        draw.text((x[col - 1] + 5, 92), get_column_letter(col), font=fonts.regular, fill="#64748b")
+        draw.text((x[col - 1] + 5, 5), get_column_letter(col), font=fonts.regular, fill="#64748b")
     for row in range(1, layout.rows + 1):
         draw.rectangle((0, tops[row], ROW_HEADER_WIDTH - 1, bottoms[row]), fill="#f8fafc")
         draw.text((5, tops[row] + 5), str(row), font=fonts.regular, fill="#64748b")
@@ -331,7 +338,16 @@ def render_sheet(sheet: Worksheet, regions: list[Placed], sheet_map: SheetMap, f
                 draw.rectangle((left, top, right, top + 18), fill="white", outline=placed.colour, width=1)
                 draw.text((left + 6, top + 2), placed.region.label, font=fonts.bold, fill=placed.colour)
                 tags.append(Tag(left, top, right, placed))
-    return SheetImage(image, tags, values_drawn, layout.truncated)
+    return SheetImage(
+        image,
+        tags,
+        values_drawn,
+        layout.rows_cut or layout.cols_cut,
+        layout.rows,
+        layout.cols,
+        layout.rows_cut,
+        layout.cols_cut,
+    )
 
 
 def cell_text(cell) -> str:

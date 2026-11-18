@@ -87,7 +87,6 @@ class RenderTest(unittest.TestCase):
         with Image.open(self.tmp / "maps_assets" / page["png"]) as image:
             self.assertIn(f'width="{image.width}" height="{image.height}"', html)
         self.assertIn("data:image/png;base64,", html)
-        self.assertEqual(html.count('class="range-review"'), 4)
         self.assertEqual(before, digest(self.workbook))
 
     def test_rows_label_tables_that_read_across(self):
@@ -100,7 +99,7 @@ class RenderTest(unittest.TestCase):
     def test_each_example_of_the_same_map_gets_its_own_images_and_review_ids(self):
         second = self.tmp / "second.xlsx"
         second.write_bytes(self.workbook.read_bytes())
-        output = render([self.map, SheetMap(second, REGIONS, title="example")], self.tmp / "batch.html")
+        output = render([self.map, SheetMap(second, REGIONS, title="example")], self.tmp / "batch.html", review=True)
         manifest = self.manifest(output)
         self.assertEqual(len({page["png"] for page in manifest}), 2)
         ids = {
@@ -108,6 +107,35 @@ class RenderTest(unittest.TestCase):
             for button in output.read_text().split('class="range-review"')[1:]
         }
         self.assertEqual(len(ids), 8)
+
+    def test_review_tools_are_off_unless_asked_for(self):
+        plain = render([self.map], self.tmp / "plain.html").read_text()
+        self.assertNotIn("<script", plain)
+        self.assertNotIn("range-review", plain)
+        reviewed = render([self.map], self.tmp / "reviewed.html", review=True).read_text()
+        self.assertEqual(reviewed.count('class="range-review"'), 4)
+        self.assertIn("Review summary", reviewed)
+
+    def test_pages_group_by_map_or_by_sheet(self):
+        second = self.tmp / "second.xlsx"
+        second.write_bytes(self.workbook.read_bytes())
+        maps = [
+            SheetMap(self.workbook, [Region("a", "B2"), Region("b", "'Raw Data'!A1")], title="first"),
+            SheetMap(second, [Region("a", "B2"), Region("b", "'Raw Data'!A1")], title="second"),
+        ]
+        by_map = render(maps, self.tmp / "by_map.html").read_text()
+        self.assertEqual(by_map.count("<section>"), 2)
+        self.assertIn("<h2>first</h2>", by_map)
+        by_sheet = render(maps, self.tmp / "by_sheet.html", group="sheet").read_text()
+        self.assertEqual(by_sheet.count("<section>"), 2)
+        self.assertIn("<h2>Raw Data</h2>", by_sheet)
+        self.assertEqual(by_sheet.count("<figure>"), 4)
+        with self.assertRaisesRegex(SheetmapError, "Group must be"):
+            render(maps, self.tmp / "bad.html", group="workbook")
+
+    def test_images_hold_only_the_sheet(self):
+        page = self.manifest(render([SheetMap(self.workbook, [Region("a", "A1")])], self.tmp / "small.html"))[0]
+        self.assertLess(page["width"], 820)
 
     def test_previews_trim_large_sheets_but_keep_mapped_cells(self):
         sheet_map = SheetMap(
@@ -174,14 +202,18 @@ class MapFileTest(unittest.TestCase):
 
     def test_single_map_and_list_forms_resolve_workbooks_beside_the_file(self):
         single = {"workbook": "first.xlsx", "regions": [{"label": "assay_id", "ref": "B2"}]}
-        title, maps = load_map_file(self.write(single))
-        self.assertIsNone(title)
-        self.assertEqual(maps[0].workbook, self.tmp / "first.xlsx")
-        title, maps = load_map_file(self.write({"title": "Assays", "maps": [single, {**single, "key": "again"}]}))
-        self.assertEqual((title, len(maps)), ("Assays", 2))
+        loaded = load_map_file(self.write({**single, "review": True}))
+        self.assertEqual((loaded.title, loaded.review, loaded.group), (None, True, None))
+        self.assertEqual(loaded.maps[0].workbook, self.tmp / "first.xlsx")
+        loaded = load_map_file(
+            self.write({"title": "Assays", "group": "sheet", "maps": [single, {**single, "key": "again"}]})
+        )
+        self.assertEqual((loaded.title, loaded.group, len(loaded.maps)), ("Assays", "sheet", 2))
+        with self.assertRaisesRegex(SheetmapError, "group must be"):
+            load_map_file(self.write({**single, "group": "workbook"}))
 
     def test_tables_preview_details_and_scope(self):
-        _, [sheet_map] = load_map_file(
+        [sheet_map] = load_map_file(
             self.write(
                 {
                     "workbook": "first.xlsx",
@@ -194,11 +226,18 @@ class MapFileTest(unittest.TestCase):
                     ],
                 }
             )
-        )
+        ).maps
         self.assertEqual(sheet_map.regions[0].columns, {"A": "standard_id", "C": "value"})
         self.assertEqual(sheet_map.regions[1].rows, {"4": "name", "5": "id", "6": "result"})
         self.assertEqual(sheet_map.preview["Raw Data"], Preview(10, 20))
         self.assertEqual(sheet_map.details, {"Schema": "lab.stencil.yaml"})
+
+    def test_cli_review_flag_overrides_the_file(self):
+        path = self.write({"review": True, "workbook": "first.xlsx", "regions": [{"label": "a", "ref": "B2"}]})
+        self.assertEqual(run_cli([str(path)])[0], 0)
+        self.assertIn("range-review", (self.tmp / "map.html").read_text())
+        self.assertEqual(run_cli([str(path), "--no-review"])[0], 0)
+        self.assertNotIn("range-review", (self.tmp / "map.html").read_text())
 
     def test_misspelt_settings_are_rejected(self):
         with self.assertRaisesRegex(SheetmapError, "unknown setting colums"):

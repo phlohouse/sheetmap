@@ -1,6 +1,5 @@
-"""Render maps to PNGs, a manifest and a standalone HTML review page."""
+"""Render maps to PNGs, a manifest and a standalone HTML page."""
 
-import base64
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 import hashlib
@@ -16,18 +15,34 @@ from openpyxl.utils.exceptions import InvalidFileException
 from openpyxl.workbook import Workbook
 
 from sheetmap.addressing import area_text
-from sheetmap.draw import SheetImage, load_fonts, place, render_sheet
+from sheetmap.draw import COLOURS, SheetImage, load_fonts, place, render_sheet
 from sheetmap.errors import SheetmapError
 from sheetmap.model import SheetMap, validate
-from sheetmap.page import GENERATOR, render_page
+from sheetmap.page import GENERATOR, Figure, render_page
 
 
-def render(maps: Iterable[SheetMap], output: str | Path, title: str | None = None) -> Path:
+GROUPS = ("map", "sheet")
+
+
+def render(
+    maps: Iterable[SheetMap],
+    output: str | Path,
+    title: str | None = None,
+    *,
+    group: str = "map",
+    review: bool = False,
+) -> Path:
     """Write ``output`` (an .html file) and ``<stem>_assets/`` holding a PNG per sheet and ``manifest.json``.
+
+    ``group="map"`` gives each map a section with its sheets side by side; ``group="sheet"`` gives each
+    sheet name a section with that sheet from every map side by side, to compare examples. ``review``
+    adds clickable labels and a summary of requested changes.
 
     Only sheets with regions are drawn. Formula cells show their saved values. Workbooks are opened for
     reading and never saved. An existing HTML file is replaced only if sheetmap wrote it.
     """
+    if group not in GROUPS:
+        raise SheetmapError(f"Group must be one of {', '.join(GROUPS)}, not {group!r}")
     output = Path(output)
     if output.suffix.lower() != ".html":
         raise SheetmapError("Output must be an .html file")
@@ -37,20 +52,25 @@ def render(maps: Iterable[SheetMap], output: str | Path, title: str | None = Non
     assets = output.parent / (output.stem + "_assets")
     assets.mkdir(parents=True, exist_ok=True)
     fonts = load_fonts()
-    panels, manifest = [], []
+    figures, manifest, kinds = [], [], set()
     for sheet_map in maps:
         with _open(sheet_map) as book:
             for sheet_name, regions in place(book, sheet_map).items():
                 drawn = render_sheet(book[sheet_name], regions, sheet_map, fonts)
                 png = _slug(sheet_map.resolved_key, sheet_name) + ".png"
                 drawn.image.save(assets / png)
-                panels.append(_panel(sheet_map, sheet_name, drawn, (assets / png).read_bytes()))
+                figures.append(_figure(sheet_map, sheet_name, drawn, (assets / png).read_bytes(), review))
+                kinds.update(placed.kind for placed in regions if not placed.region.colour)
                 manifest.append(_manifest_entry(sheet_map, sheet_name, drawn, png))
     if not manifest:
         raise SheetmapError("No regions to draw")
     page_title = title or (maps[0].resolved_title if len(maps) == 1 else "Sheet maps")
-    storage_key = "sheetmap-review-" + hashlib.sha256(str(output.resolve()).encode()).hexdigest()[:16]
-    output.write_text(render_page(page_title, panels, storage_key), encoding="utf-8")
+    storage_key = None
+    if review:
+        storage_key = "sheetmap-review-" + hashlib.sha256(str(output.resolve()).encode()).hexdigest()[:16]
+    legend = {kind: colour for kind, colour in COLOURS.items() if kind in kinds}
+    page = render_page(page_title, figures, group=group, legend=legend, storage_key=storage_key)
+    output.write_text(page, encoding="utf-8")
     (assets / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     return output
 
@@ -100,7 +120,27 @@ def _slug(key: str, sheet: str) -> str:
     return readable + "_" + hashlib.sha256((key + "\0" + sheet).encode()).hexdigest()[:8]
 
 
-def _panel(sheet_map: SheetMap, sheet_name: str, drawn: SheetImage, png: bytes) -> str:
+def _figure(sheet_map: SheetMap, sheet_name: str, drawn: SheetImage, png: bytes, review: bool) -> Figure:
+    width, height = drawn.image.size
+    return Figure(
+        map_key=sheet_map.resolved_key,
+        map_title=sheet_map.resolved_title,
+        subtitle=sheet_map.subtitle,
+        workbook=Path(sheet_map.workbook).name,
+        sheet=sheet_name,
+        png=png,
+        width=width,
+        height=height,
+        regions=len(drawn.tags),
+        rows=drawn.rows,
+        cols=drawn.cols,
+        rows_cut=drawn.rows_cut,
+        cols_cut=drawn.cols_cut,
+        buttons=_review_buttons(sheet_map, sheet_name, drawn) if review else [],
+    )
+
+
+def _review_buttons(sheet_map: SheetMap, sheet_name: str, drawn: SheetImage) -> list[str]:
     width, height = drawn.image.size
     buttons = []
     for tag in drawn.tags:
@@ -126,15 +166,7 @@ def _panel(sheet_map: SheetMap, sheet_name: str, drawn: SheetImage, png: bytes) 
             f'aria-label="Review {escape(region.label, quote=True)} on {escape(sheet_name, quote=True)}" '
             f'title="Review {escape(region.label, quote=True)}: {escape(region.ref, quote=True)}"></button>'
         )
-    heading = escape(" · ".join([sheet_map.resolved_title, sheet_name]))
-    caption = escape(" · ".join(part for part in (sheet_map.subtitle, Path(sheet_map.workbook).name) if part))
-    encoded = base64.b64encode(png).decode("ascii")
-    alt = escape(f"{sheet_name} with highlighted and labelled ranges", quote=True)
-    return (
-        f'<article><h2>{heading}</h2><p>{caption}</p><div class="sheet-image" style="width:{width}px">'
-        f'<img src="data:image/png;base64,{encoded}" width="{width}" height="{height}" alt="{alt}">'
-        f"{''.join(buttons)}</div></article>"
-    )
+    return buttons
 
 
 def _manifest_entry(sheet_map: SheetMap, sheet_name: str, drawn: SheetImage, png: str) -> dict:
