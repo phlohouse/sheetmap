@@ -1,0 +1,9 @@
+__pycache__/
+.venv/
+*.egg-info/
+build/
+dist/
+examples/**/*.html
+examples/**/*_assets/
+.env
+.env.*

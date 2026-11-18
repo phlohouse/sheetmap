@@ -1,0 +1,234 @@
+import contextlib
+import hashlib
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+import openpyxl
+from PIL import Image
+import yaml
+
+from sheetmap import Preview, Region, SheetMap, SheetmapError, check, load_map_file, render
+from sheetmap.addressing import parse_reference
+from sheetmap.cli import main
+
+
+def build_workbook(path: Path) -> Path:
+    book = openpyxl.Workbook()
+    sheet = book.active
+    sheet.title = "Summary"
+    sheet["A1"] = "v1"
+    sheet.merge_cells("B2:D2")
+    sheet["B2"] = "<Example & assay>"
+    sheet["A4"], sheet["C4"] = "Standard", "Result"
+    sheet.merge_cells("A5:B5")
+    sheet.merge_cells("A6:B6")
+    sheet["A5"], sheet["C5"] = "S1", 12.5
+    sheet["A6"], sheet["C6"] = "S2", 10
+    sheet["A8"], sheet["C8"] = "Header", "Value"
+    sheet["A9"], sheet["C9"] = "L1", 2
+    sheet["E5"], sheet["E6"] = 1.5, 2.5
+    raw = book.create_sheet("Raw Data")
+    for row in range(1, 101):
+        for col in range(1, 31):
+            raw.cell(row, col, row * col)
+    book.save(path)
+    book.close()
+    return path
+
+
+REGIONS = [
+    Region("assay_id", "B2"),
+    Region("standards", "A5:C6", columns={"A": "standard_id", "C": "value"}),
+    Region("legacy", "A8:C9", kind="table"),
+    Region("readings", "E5:E", kind="list"),
+]
+
+
+def digest(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def run_cli(arguments: list[str]) -> tuple[int, str, str]:
+    out, err = io.StringIO(), io.StringIO()
+    code = 0
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            main(arguments)
+        except SystemExit as exit:
+            code = exit.code or 0
+    return code, out.getvalue(), err.getvalue()
+
+
+class RenderTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.tmp = Path(directory.name)
+        self.workbook = build_workbook(self.tmp / "first.xlsx")
+        self.map = SheetMap(self.workbook, REGIONS, title="example", subtitle="v1")
+
+    def manifest(self, output: Path) -> list[dict]:
+        return json.loads((output.parent / (output.stem + "_assets") / "manifest.json").read_text())
+
+    def test_merged_cells_column_groups_unlabelled_tables_and_open_ranges(self):
+        before = digest(self.workbook)
+        output = render([self.map], self.tmp / "maps.html")
+        page = self.manifest(output)[0]
+        regions = {region["label"]: region for region in page["regions"]}
+        self.assertEqual(regions["assay_id"]["area"], "B2:D2")
+        self.assertEqual(regions["standards"]["axis_labels"], ["A:B: standard_id", "C: value"])
+        self.assertEqual(regions["legacy"]["axis_labels"], [])
+        self.assertEqual(regions["readings"]["area"], "E5:E6")
+        self.assertGreaterEqual(page["values_drawn"], 10)
+        html = output.read_text()
+        with Image.open(self.tmp / "maps_assets" / page["png"]) as image:
+            self.assertIn(f'width="{image.width}" height="{image.height}"', html)
+        self.assertIn("data:image/png;base64,", html)
+        self.assertEqual(html.count('class="range-review"'), 4)
+        self.assertEqual(before, digest(self.workbook))
+
+    def test_rows_label_tables_that_read_across(self):
+        records = Region("records", "A4:C6", rows={"4": "name", "5": "sample_id", "6": "result"})
+        output = render([SheetMap(self.workbook, [records])], self.tmp / "rows.html")
+        region = self.manifest(output)[0]["regions"][0]
+        self.assertEqual(region["kind"], "table")
+        self.assertEqual(region["axis_labels"], ["4: name", "5: sample_id", "6: result"])
+
+    def test_each_example_of_the_same_map_gets_its_own_images_and_review_ids(self):
+        second = self.tmp / "second.xlsx"
+        second.write_bytes(self.workbook.read_bytes())
+        output = render([self.map, SheetMap(second, REGIONS, title="example")], self.tmp / "batch.html")
+        manifest = self.manifest(output)
+        self.assertEqual(len({page["png"] for page in manifest}), 2)
+        ids = {
+            json.loads(button.split('data-field="')[1].split('"')[0].replace("&quot;", '"'))["id"]
+            for button in output.read_text().split('class="range-review"')[1:]
+        }
+        self.assertEqual(len(ids), 8)
+
+    def test_previews_trim_large_sheets_but_keep_mapped_cells(self):
+        sheet_map = SheetMap(
+            self.workbook, [Region("late", "'Raw Data'!Z60")], preview={"Raw Data": Preview(rows=10, columns=5)}
+        )
+        page = self.manifest(render([sheet_map], self.tmp / "preview.html"))[0]
+        self.assertTrue(page["truncated"])
+        self.assertEqual(page["sheet"], "Raw Data")
+
+    def test_previews_cut_off_regions_that_run_past_them(self):
+        whole = Region("whole", "'Raw Data'!A1:D", kind="table", columns={"A": "a", "B": "b", "C": "c", "D": "d"})
+        full = self.manifest(render([SheetMap(self.workbook, [whole])], self.tmp / "full.html"))[0]
+        sheet_map = SheetMap(self.workbook, [whole], preview={"Raw Data": Preview(rows=10, columns=5)})
+        page = self.manifest(render([sheet_map], self.tmp / "cut.html"))[0]
+        self.assertTrue(page["truncated"])
+        self.assertEqual(page["regions"][0]["area"], "A1:D100")
+        self.assertLess(page["height"], full["height"] / 5)
+
+    def test_unlabelled_populated_column_is_reported(self):
+        book = openpyxl.load_workbook(self.workbook)
+        book["Summary"].unmerge_cells("A5:B5")
+        book["Summary"]["B5"] = "unmapped value"
+        book.save(self.workbook)
+        with self.assertRaisesRegex(SheetmapError, "Column B of standards has values but no label"):
+            check([self.map])
+
+    def test_invalid_maps_are_rejected(self):
+        cases = {
+            "at least one map": [],
+            "Duplicate map key": [self.map, self.map],
+            "Duplicate label": [SheetMap(self.workbook, [Region("a", "A1"), Region("a", "B1")])],
+            "must refer to one cell": [SheetMap(self.workbook, [Region("a", "A1:B2", kind="cell")])],
+            "Only tables": [SheetMap(self.workbook, [Region("a", "A1:B2", kind="list", columns={"A": "x"})])],
+            "outside": [SheetMap(self.workbook, [Region("a", "A1:B2", columns={"C": "x"})])],
+            "not in": [SheetMap(self.workbook, [Region("a", "Missing!A1")])],
+            "Cannot open": [SheetMap(self.tmp / "missing.xlsx", [Region("a", "A1")])],
+        }
+        for message, maps in cases.items():
+            with self.subTest(message), self.assertRaisesRegex(SheetmapError, message):
+                check(maps)
+
+    def test_only_replaces_html_that_sheetmap_wrote(self):
+        output = self.tmp / "notes.html"
+        output.write_text("<p>my notes</p>")
+        with self.assertRaisesRegex(SheetmapError, "not written by sheetmap"):
+            render([self.map], output)
+        self.assertEqual(output.read_text(), "<p>my notes</p>")
+        output.unlink()
+        render([self.map], output)
+        render([self.map], output)
+
+
+class MapFileTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.tmp = Path(directory.name)
+        build_workbook(self.tmp / "first.xlsx")
+
+    def write(self, data: dict) -> Path:
+        path = self.tmp / "map.yaml"
+        path.write_text(yaml.safe_dump(data))
+        return path
+
+    def test_single_map_and_list_forms_resolve_workbooks_beside_the_file(self):
+        single = {"workbook": "first.xlsx", "regions": [{"label": "assay_id", "ref": "B2"}]}
+        title, maps = load_map_file(self.write(single))
+        self.assertIsNone(title)
+        self.assertEqual(maps[0].workbook, self.tmp / "first.xlsx")
+        title, maps = load_map_file(self.write({"title": "Assays", "maps": [single, {**single, "key": "again"}]}))
+        self.assertEqual((title, len(maps)), ("Assays", 2))
+
+    def test_tables_preview_details_and_scope(self):
+        _, [sheet_map] = load_map_file(
+            self.write(
+                {
+                    "workbook": "first.xlsx",
+                    "details": {"Schema": "lab.stencil.yaml"},
+                    "scope": "Apply to every version",
+                    "preview": {"Raw Data": {"rows": 10}},
+                    "regions": [
+                        {"label": "standards", "ref": "A5:C6", "columns": {"a": "standard_id", "C": "value"}},
+                        {"label": "records", "ref": "A4:C6", "rows": {4: "name", 5: "id", 6: "result"}},
+                    ],
+                }
+            )
+        )
+        self.assertEqual(sheet_map.regions[0].columns, {"A": "standard_id", "C": "value"})
+        self.assertEqual(sheet_map.regions[1].rows, {"4": "name", "5": "id", "6": "result"})
+        self.assertEqual(sheet_map.preview["Raw Data"], Preview(10, 20))
+        self.assertEqual(sheet_map.details, {"Schema": "lab.stencil.yaml"})
+
+    def test_misspelt_settings_are_rejected(self):
+        with self.assertRaisesRegex(SheetmapError, "unknown setting colums"):
+            load_map_file(
+                self.write({"workbook": "first.xlsx", "regions": [{"label": "a", "ref": "A1:B2", "colums": {}}]})
+            )
+
+    def test_cli_renders_and_checks(self):
+        path = self.write({"workbook": "first.xlsx", "regions": [{"label": "assay_id", "ref": "B2"}]})
+        code, out, _ = run_cli([str(path)])
+        self.assertEqual(code, 0)
+        self.assertTrue(Path(out.strip()).samefile(self.tmp / "map.html"))
+        self.assertEqual(run_cli(["check", str(path)])[:2], (0, "OK: 1 maps, 1 sheets, 1 regions\n"))
+        broken = self.write({"workbook": "missing.xlsx", "regions": [{"label": "a", "ref": "A1"}]})
+        code, _, err = run_cli(["check", str(broken)])
+        self.assertEqual(code, 1)
+        self.assertIn("Check failed: Cannot open", err)
+        self.assertEqual(run_cli([str(path), str(broken)])[0], 2)
+
+
+class ReferenceTest(unittest.TestCase):
+    def test_references(self):
+        self.assertEqual(parse_reference("B2"), parse_reference("$B$2"))
+        self.assertTrue(parse_reference("Sheet1!B2").is_cell)
+        self.assertEqual(parse_reference("'It''s here'!B4:F").sheet, "It's here")
+        self.assertIsNone(parse_reference("B4:F").last_row)
+        for bad in ("B0", "B4:A9", "B4:F2", "4:F", "B2:"):
+            with self.subTest(bad), self.assertRaises(SheetmapError):
+                parse_reference(bad)
+
+
+if __name__ == "__main__":
+    unittest.main()

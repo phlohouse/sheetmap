@@ -1,0 +1,141 @@
+# sheetmap
+
+Draw labelled cell ranges over Excel worksheets. Each mapped sheet becomes a PNG showing its
+contents, fills, borders and merged cells, with every region outlined and tagged with its label.
+The PNGs are gathered into one standalone HTML page where reviewers can click a label to ask for
+a range to be removed or changed, then copy a summary of their requests.
+
+Use it to check that a parser, schema or extraction reads the cells you think it does, and to
+let someone who knows the workbook review those choices without reading code.
+
+## Run the example
+
+From this folder:
+
+```bash
+uv run sheetmap examples/lab/map.yaml
+```
+
+Open `examples/lab/map.html`. The example workbook holds invented data.
+
+To check a map against its workbook without writing anything, for example in CI:
+
+```bash
+uv run sheetmap check examples/lab/map.yaml
+```
+
+## Write a map
+
+A map file names a workbook and the regions to label. Paths resolve relative to the map file.
+
+```yaml
+title: Lab report
+workbook: january.xlsx
+subtitle: January example
+preview:
+  Raw_Data: {rows: 12, columns: 6}
+regions:
+  - {label: patient, ref: "Report!B3"}
+  - label: results
+    ref: "Report!A7:D"
+    columns: {A: sample_id, C: analyte, D: value}
+  - {label: flags, ref: "Report!F8:F", kind: list}
+  - {label: signals, ref: "Raw_Data!A1:D", kind: table}
+```
+
+Each region needs a `label`, unique within its map, and a `ref`:
+
+| `ref` | Meaning |
+| --- | --- |
+| `B3` | One cell on the first worksheet |
+| `Report!B3` | One cell on the `Report` sheet; quote names with spaces: `'Raw data'!B3` |
+| `Report!A7:D20` | A rectangle |
+| `Report!A7:D` | Open-ended: runs to the last row with a value in columns A to D |
+
+A region can also take:
+
+- `kind`: `cell`, `range`, `list` or `table`, which sets its colour. It defaults to `table` when
+  `columns` or `rows` are given, `cell` for one cell and `range` otherwise.
+- `columns`: labels for table columns, keyed by letter. A column without a label continues the
+  label on its left when its cells are empty, so merged headers share one label. A column that has
+  values but no label is an error, because it usually means the mapping has missed something.
+- `rows`: labels for a table that reads across, keyed by row number. Give `columns` or `rows`,
+  not both.
+- `colour`: a hex colour such as `#be123c`, overriding the colour for its kind.
+
+A label for one cell of a merged block highlights the whole block.
+
+A map can also take:
+
+- `title` and `subtitle`, shown above each image. The title defaults to the workbook's name.
+- `key`, which tells apart two maps with the same title. It defaults to the title and workbook name.
+- `preview`, which limits named sheets to a number of `rows` and `columns`. The preview always
+  includes the first row of every region; regions that run further are cut off.
+- `details`, extra lines added to each review request, such as a schema path or version.
+- `scope`, text for a checkbox reviewers can tick to say a request applies more widely, for
+  example `Apply to every version of this schema`.
+
+To put several workbooks on one page, list them under `maps:`, with an optional page `title`:
+
+```yaml
+title: Lab reports
+maps:
+  - {workbook: january.xlsx, regions: [...]}
+  - {workbook: february.xlsx, regions: [...]}
+```
+
+You can also pass several map files: `sheetmap a.yaml b.yaml -o reports.html`.
+
+## Output
+
+`sheetmap MAP` writes `MAP.html` beside the map, unless you give `-o` or `--output`. Beside it,
+`MAP_assets/` holds a PNG per sheet and `manifest.json`, which lists each image with its regions,
+their resolved areas and their axis labels.
+
+- Only sheets with regions are drawn.
+- Formula cells show the values Excel last saved; nothing is recalculated.
+- Charts and images in the workbook are not drawn.
+- Workbooks are opened for reading and never saved.
+- An existing HTML file is replaced only if sheetmap wrote it. PNGs from earlier runs with other
+  names are left in place.
+
+Review requests are kept in the browser's storage where it is available. They change nothing in the
+workbooks or maps. The page and PNGs contain the workbook's contents, so share them only with people
+who may see that data.
+
+## Use from Python
+
+```python
+from sheetmap import Preview, Region, SheetMap, render
+
+render(
+    [
+        SheetMap(
+            "january.xlsx",
+            [
+                Region("patient", "Report!B3"),
+                Region("results", "Report!A7:D", columns={"A": "sample_id", "C": "analyte", "D": "value"}),
+            ],
+            title="Lab report",
+            preview={"Raw_Data": Preview(rows=40, columns=20)},
+        )
+    ],
+    "maps.html",
+)
+```
+
+`sheetmap.check(maps)` checks maps against their workbooks without writing anything, and
+`sheetmap.load_map_file(path)` reads a map file. Problems raise `sheetmap.SheetmapError`.
+
+## Development
+
+```bash
+uv sync
+uv run python -m unittest discover -s tests -v
+uv run ruff check src tests
+```
+
+`scripts/build_example.py` rebuilds the example workbook.
+
+Text is drawn with DejaVu Sans or Arial when the system has one, and Pillow's built-in font
+otherwise, so images can differ slightly between machines.

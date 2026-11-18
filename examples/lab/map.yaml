@@ -1,0 +1,14 @@
+title: Lab report
+workbook: january.xlsx
+subtitle: January example
+preview:
+  Raw_Data: {rows: 12, columns: 6}
+regions:
+  - {label: patient, ref: "Report!B3"}
+  - {label: collected, ref: "Report!B4"}
+  - {label: reviewer, ref: "Report!B5"}
+  - label: results
+    ref: "Report!A7:D"
+    columns: {A: sample_id, C: analyte, D: value}
+  - {label: flags, ref: "Report!F8:F", kind: list}
+  - {label: signals, ref: "Raw_Data!A1:D", kind: table}
