@@ -15,6 +15,7 @@ from sheetmap.model import Preview, Region, SheetMap
 
 
 COLOURS = {"cell": "#b45309", "range": "#7c3aed", "list": "#0f766e", "table": "#2563eb"}
+PROBLEM_COLOUR = "#dc2626"
 ROW_HEADER_WIDTH = 46.0
 COLUMN_BAR = 24.0
 TAG_HEIGHT = 21
@@ -40,6 +41,11 @@ class Placed:
     sheet: str
     area: tuple[int, int, int, int]
     axis_labels: list[AxisLabel]
+    problem: str | None = None
+
+    @property
+    def tag(self) -> str:
+        return f"{self.region.label}: {self.problem}" if self.problem else self.region.label
 
 
 @dataclass
@@ -60,16 +66,41 @@ class SheetImage:
     cols: int
     rows_cut: bool
     cols_cut: bool
+    boxes: list[tuple[Placed, tuple[float, float, float, float]]]
 
 
 @dataclass(frozen=True)
 class Fonts:
     regular: ImageFont.ImageFont
     bold: ImageFont.ImageFont
+    scale: int = 1
 
 
-def load_fonts() -> Fonts:
-    return Fonts(_font(11), _font(11, bold=True))
+def load_fonts(scale: int = 1) -> Fonts:
+    return Fonts(_font(11 * scale), _font(11 * scale, bold=True), scale)
+
+
+class _Pen:
+    """Draw in the image's own units, whatever number of pixels each one takes."""
+
+    def __init__(self, image: Image.Image, scale: int, mode: str | None = None) -> None:
+        self._draw = ImageDraw.Draw(image, mode)
+        self._scale = scale
+
+    def _pixels(self, points) -> tuple[float, ...]:
+        return tuple(point * self._scale for point in points)
+
+    def rectangle(self, box, *, fill=None, outline=None, width: int = 1) -> None:
+        self._draw.rectangle(self._pixels(box), fill=fill, outline=outline, width=width * self._scale)
+
+    def line(self, points, *, fill, width: int) -> None:
+        self._draw.line(self._pixels(points), fill=fill, width=width * self._scale)
+
+    def text(self, at, text: str, *, font, fill) -> None:
+        self._draw.text(self._pixels(at), text, font=font, fill=fill)
+
+    def textlength(self, text: str, *, font) -> float:
+        return self._draw.textlength(text, font=font) / self._scale
 
 
 def _font(size: int, bold: bool = False):
@@ -97,7 +128,9 @@ def place(book: Workbook, sheet_map: SheetMap) -> dict[str, list[Placed]]:
         reference = parse_reference(region.ref)
         sheet_name = reference.sheet or book.worksheets[0].title
         if sheet_name not in groups:
-            raise SheetmapError(f"Sheet {sheet_name!r} for {region.label!r} is not in {sheet_map.workbook}")
+            if not sheet_map.strict:
+                continue
+            raise SheetmapError(f"Sheet {sheet_name!r} for {region.label!r} is not in {sheet_map.workbook_name}")
         sheet = book[sheet_name]
         kind = region.resolved_kind
         if kind == "cell":
@@ -120,8 +153,15 @@ def place(book: Workbook, sheet_map: SheetMap) -> dict[str, list[Placed]]:
                 )
                 last_row = max(last_row, reference.first_row)
             area = (reference.first_col, reference.first_row, reference.last_col, last_row)
-        placed = Placed(region, kind, region.colour or COLOURS[kind], sheet_name, area, [])
-        placed.axis_labels = _axis_labels(sheet, placed)
+        placed = Placed(region, kind, region.colour or COLOURS[kind], sheet_name, area, [], region.problem)
+        try:
+            placed.axis_labels = _axis_labels(sheet, placed)
+        except SheetmapError as error:
+            if sheet_map.strict:
+                raise
+            placed.problem = placed.problem or str(error)
+        if placed.problem:
+            placed.colour = PROBLEM_COLOUR
         groups[sheet_name].append(placed)
     return {name: regions for name, regions in groups.items() if regions}
 
@@ -198,13 +238,13 @@ def _layout(sheet: Worksheet, regions: list[Placed], preview: Preview | None, fo
         source_width = dimension.width if dimension and dimension.width else 12
         x.append(x[-1] + max(44, min(210, source_width * 7)))
 
-    measure = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+    measure = _Pen(Image.new("RGB", (1, 1)), fonts.scale)
     # Tags for regions starting on the same row stack into lanes so they never overlap.
     lanes: dict[int, list[list[tuple[float, float, Placed]]]] = {}
     for placed in regions:
         first_col, first_row = placed.area[:2]
         left = x[first_col - 1]
-        right = left + measure.textlength(placed.region.label, font=fonts.bold) + 12
+        right = left + measure.textlength(placed.tag, font=fonts.bold) + 12
         row_lanes = lanes.setdefault(first_row, [])
         for lane in row_lanes:
             if all(right + 6 < start or left > end + 6 for start, end, _ in lane):
@@ -250,7 +290,7 @@ def _layout(sheet: Worksheet, regions: list[Placed], preview: Preview | None, fo
     )
 
 
-def _wrap(text: str, available: float, measure: ImageDraw.ImageDraw, font) -> list[str]:
+def _wrap(text: str, available: float, measure: _Pen, font) -> list[str]:
     """Break at the last underscore or space that fits, or mid-word when a word is too long."""
     lines, line = [], ""
     for character in text:
@@ -264,11 +304,13 @@ def _wrap(text: str, available: float, measure: ImageDraw.ImageDraw, font) -> li
     return lines
 
 
-def render_sheet(sheet: Worksheet, regions: list[Placed], sheet_map: SheetMap, fonts: Fonts) -> SheetImage:
-    layout = _layout(sheet, regions, sheet_map.preview.get(sheet.title), fonts)
+def render_sheet(
+    sheet: Worksheet, regions: list[Placed], sheet_map: SheetMap, fonts: Fonts, preview: Preview | None = None
+) -> SheetImage:
+    layout = _layout(sheet, regions, sheet_map.preview.get(sheet.title, preview), fonts)
     x, tops, bottoms = layout.x, layout.tops, layout.bottoms
-    image = Image.new("RGB", (layout.width, layout.height), "white")
-    draw = ImageDraw.Draw(image, "RGBA")
+    image = Image.new("RGB", (layout.width * fonts.scale, layout.height * fonts.scale), "white")
+    draw = _Pen(image, fonts.scale, "RGBA")
 
     # Titles and captions belong to the page, so the image holds only the sheet.
     draw.rectangle((0, 0, x[-1], COLUMN_BAR - 1), fill="#f1f5f9")
@@ -298,15 +340,13 @@ def render_sheet(sheet: Worksheet, regions: list[Placed], sheet_map: SheetMap, f
             merges[(merge.min_row, merge.min_col)] = box
             draw.rectangle(box, fill=fill_colour(sheet.cell(merge.min_row, merge.min_col)), outline="#cbd5e1")
 
+    boxes = []
     for placed in regions:
         first_col, first_row, last_col, last_row = placed.area
         rgb = tuple(int(placed.colour[i : i + 2], 16) for i in (1, 3, 5))
-        draw.rectangle(
-            (x[first_col - 1], tops[first_row], x[last_col], bottoms[min(last_row, layout.rows)]),
-            fill=(*rgb, 16),
-            outline=placed.colour,
-            width=2,
-        )
+        box = (x[first_col - 1], tops[first_row], x[last_col], bottoms[min(last_row, layout.rows)])
+        draw.rectangle(box, fill=(*rgb, 40 if placed.problem else 16), outline=placed.colour, width=2)
+        boxes.append((placed, box))
 
     values_drawn = 0
     for row in range(1, layout.rows + 1):
@@ -336,7 +376,7 @@ def render_sheet(sheet: Worksheet, regions: list[Placed], sheet_map: SheetMap, f
                 target = layout.axis_tops[row] if placed.axis_labels and row in layout.axis_heights else tops[row]
                 draw.line((left + 4, top + 18, left + 4, target), fill=placed.colour, width=1)
                 draw.rectangle((left, top, right, top + 18), fill="white", outline=placed.colour, width=1)
-                draw.text((left + 6, top + 2), placed.region.label, font=fonts.bold, fill=placed.colour)
+                draw.text((left + 6, top + 2), placed.tag, font=fonts.bold, fill=placed.colour)
                 tags.append(Tag(left, top, right, placed))
     return SheetImage(
         image,
@@ -347,6 +387,7 @@ def render_sheet(sheet: Worksheet, regions: list[Placed], sheet_map: SheetMap, f
         layout.cols,
         layout.rows_cut,
         layout.cols_cut,
+        boxes,
     )
 
 
@@ -379,8 +420,8 @@ def draw_cell_text(image: Image.Image, box, cell, fonts: Fonts) -> bool:
         return False
     left, top, right, bottom = map(int, box)
     width, height = max(1, right - left - 8), max(1, bottom - top - 4)
-    layer = Image.new("RGBA", (width, height))
-    draw = ImageDraw.Draw(layer)
+    layer = Image.new("RGBA", (width * fonts.scale, height * fonts.scale))
+    draw = _Pen(layer, fonts.scale)
     font = fonts.bold if cell.font.bold else fonts.regular
     if cell.alignment.wrap_text:
         lines = []
@@ -413,5 +454,5 @@ def draw_cell_text(image: Image.Image, box, cell, fonts: Fonts) -> bool:
             else 0
         )
         draw.text((offset, y), line, font=font, fill=colour)
-    image.paste(layer, (left + 4, top + 3), layer)
+    image.paste(layer, ((left + 4) * fonts.scale, (top + 3) * fonts.scale), layer)
     return True

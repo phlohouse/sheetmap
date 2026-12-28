@@ -63,6 +63,8 @@ A region can also take:
 - `rows`: labels for a table that reads across, keyed by row number. Give `columns` or `rows`,
   not both.
 - `colour`: a hex colour such as `#be123c`, overriding the colour for its kind.
+- `problem`: a few words such as `no value`. The region is then drawn in red, with the words after its
+  label.
 
 A label for one cell of a merged block highlights the whole block.
 
@@ -200,6 +202,15 @@ render(
 )
 ```
 
+`sheetmap.draw(sheet_map)` writes nothing. It returns each sheet as PNG bytes with its size and where every
+region sits in the image, for a program that shows the pictures itself. `workbook` can be the workbook's
+bytes instead of a path, and `draw(sheet_map, preview=Preview(rows=200, columns=40))` limits every sheet.
+`scale=2` draws twice the pixels for the same size on screen.
+
+A map that does not fit its workbook is an error. `SheetMap(..., strict=False)` draws it anyway, to show what
+changed: a table with values outside its labels is marked as a problem, and a region on a missing sheet is
+left out.
+
 `sheetmap.check(maps)` checks maps against their workbooks without writing anything, and
 `sheetmap.load_map_file(path)` reads a map file into a `MapFile` holding its maps and page settings. Problems raise `sheetmap.SheetmapError`.
 
@@ -218,13 +229,15 @@ otherwise, so images can differ slightly between machines.
 
 ## Releasing
 
-Versions come from git tags. To release from a clean `main`:
+Versions come from git tags. To release, put the new version in `RELEASE` and merge that change to `main`:
 
 ```bash
-make release-check VERSION=0.1.0   # build locally at that version without tagging
-make release VERSION=0.1.0         # tag v0.1.0 and push it
+make release-check VERSION=0.2.0   # optional: build locally at that version without tagging
+echo 0.2.0 > RELEASE               # then open a pull request and merge it
 ```
 
-Pushing the tag runs the publish workflow. It reruns CI, builds the sdist and wheel, uploads them to
-PyPI through trusted publishing (the `pypi` environment), and creates a GitHub release with the
-built files attached.
+The release workflow tags the merge commit `v0.2.0` and starts the publish workflow on that tag. It refuses a
+version that is not newer than the latest tag, and does nothing if the tag exists. Publishing reruns CI, builds
+the sdist and wheel, uploads them to PyPI through trusted publishing (the `pypi` environment), and creates a
+GitHub release with the built files attached. `make release VERSION=0.2.0` tags and pushes from a local clone
+instead.
