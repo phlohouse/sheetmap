@@ -2,8 +2,10 @@
 
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 import hashlib
 from html import escape
+from io import BytesIO
 import json
 from pathlib import Path
 import re
@@ -15,11 +17,67 @@ from openpyxl.utils.exceptions import InvalidFileException
 from openpyxl.workbook import Workbook
 
 from sheetmap.addressing import area_text
-from sheetmap.draw import COLOURS, SheetImage, load_fonts, place, render_sheet
+from sheetmap.draw import COLOURS, Placed, SheetImage, load_fonts, place, render_sheet
 from sheetmap.errors import SheetmapError
 from sheetmap.layout import Figure, Layout, arrange, check_layout
-from sheetmap.model import SheetMap, validate
+from sheetmap.model import Preview, SheetMap, validate
 from sheetmap.page import GENERATOR, render_page
+
+
+@dataclass(frozen=True)
+class DrawnRegion:
+    """Where a region sits on its sheet, and in the image, measured from the top left at scale 1."""
+
+    label: str
+    ref: str
+    area: str
+    problem: str | None
+    left: int
+    top: int
+    right: int
+    bottom: int
+
+
+@dataclass(frozen=True)
+class DrawnSheet:
+    """One sheet of a workbook as a PNG, to be shown at ``width`` by ``height``.
+
+    ``cut`` says that a preview left some of the sheet out.
+    """
+
+    sheet: str
+    png: bytes
+    width: int
+    height: int
+    cut: bool
+    regions: list[DrawnRegion]
+
+
+def draw(sheet_map: SheetMap, *, preview: Preview | None = None, scale: int = 1) -> list[DrawnSheet]:
+    """Draw a map's sheets in memory, for a program that shows them itself. Nothing is written.
+
+    ``preview`` limits every sheet that the map sets no limit of its own for. ``scale`` draws with that many
+    pixels for each one, for a sharp screen: show the image at its ``width`` and ``height``, which stay the same.
+    """
+    if scale not in range(1, 5):
+        raise SheetmapError("Scale must be a whole number from 1 to 4")
+    (sheet_map,) = _checked([sheet_map])
+    fonts = load_fonts(scale)
+    sheets = []
+    with _open(sheet_map) as book:
+        for sheet_name, regions in place(book, sheet_map).items():
+            drawn = render_sheet(book[sheet_name], regions, sheet_map, fonts, preview)
+            png = BytesIO()
+            drawn.image.save(png, "PNG")
+            width, height = (size // scale for size in drawn.image.size)
+            places = [_drawn_region(placed, box) for placed, box in drawn.boxes]
+            sheets.append(DrawnSheet(sheet_name, png.getvalue(), width, height, drawn.truncated, places))
+    return sheets
+
+
+def _drawn_region(placed: Placed, box: tuple[float, float, float, float]) -> DrawnRegion:
+    region = placed.region
+    return DrawnRegion(region.label, region.ref, area_text(*placed.area), placed.problem, *map(round, box))
 
 
 def render(
@@ -57,7 +115,7 @@ def render(
                 png = _slug(sheet_map.resolved_key, sheet_name) + ".png"
                 drawn.image.save(assets / png)
                 figures.append(_figure(sheet_map, sheet_name, drawn, (assets / png).read_bytes(), review))
-                kinds.update(placed.kind for placed in regions if not placed.region.colour)
+                kinds.update(placed.kind for placed in regions if not placed.region.colour and not placed.problem)
                 manifest.append(_manifest_entry(sheet_map, sheet_name, drawn, png))
     if not manifest:
         raise SheetmapError("No regions to draw")
@@ -104,9 +162,10 @@ def _open(sheet_map: SheetMap) -> Iterator[Workbook]:
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)
         try:
-            book = load_workbook(sheet_map.workbook, data_only=True)
+            source = BytesIO(sheet_map.workbook) if isinstance(sheet_map.workbook, bytes) else sheet_map.workbook
+            book = load_workbook(source, data_only=True)
         except (OSError, BadZipFile, InvalidFileException, KeyError) as error:
-            raise SheetmapError(f"Cannot open {sheet_map.workbook}: {error}") from error
+            raise SheetmapError(f"Cannot open {sheet_map.workbook_name}: {error}") from error
     try:
         yield book
     finally:
@@ -124,7 +183,7 @@ def _figure(sheet_map: SheetMap, sheet_name: str, drawn: SheetImage, png: bytes,
         map_key=sheet_map.resolved_key,
         map_title=sheet_map.resolved_title,
         subtitle=sheet_map.subtitle,
-        workbook=Path(sheet_map.workbook).name,
+        workbook=sheet_map.workbook_name,
         sheet=sheet_name,
         png=png,
         width=width,
@@ -147,7 +206,7 @@ def _review_buttons(sheet_map: SheetMap, sheet_name: str, drawn: SheetImage) -> 
             "id": json.dumps([sheet_map.resolved_key, region.label], separators=(",", ":")),
             "map": sheet_map.resolved_title,
             "details": dict(sheet_map.details),
-            "workbook": Path(sheet_map.workbook).name,
+            "workbook": sheet_map.workbook_name,
             "sheet": sheet_name,
             "label": region.label,
             "current": region.ref,
@@ -173,7 +232,7 @@ def _manifest_entry(sheet_map: SheetMap, sheet_name: str, drawn: SheetImage, png
         "key": sheet_map.resolved_key,
         "title": sheet_map.resolved_title,
         "subtitle": sheet_map.subtitle,
-        "workbook": Path(sheet_map.workbook).name,
+        "workbook": sheet_map.workbook_name,
         "sheet": sheet_name,
         "png": png,
         "width": width,
@@ -187,6 +246,7 @@ def _manifest_entry(sheet_map: SheetMap, sheet_name: str, drawn: SheetImage, png
                 "kind": tag.placed.kind,
                 "area": area_text(*tag.placed.area),
                 "axis_labels": [label.text for label in tag.placed.axis_labels],
+                "problem": tag.placed.problem,
             }
             for tag in drawn.tags
         ],

@@ -26,6 +26,9 @@ class Region:
     ``range`` otherwise. ``columns`` labels columns by letter, and ``rows`` labels rows by number for
     tables that read across. A column without a label continues the label to its left when its cells are
     empty, so merged headers can share one label.
+
+    ``problem`` marks a region that did not come out right, such as ``no value``: it is drawn in red, with
+    the text after its label.
     """
 
     label: str
@@ -34,6 +37,7 @@ class Region:
     columns: Mapping[str, str] | None = None
     rows: Mapping[str, str] | None = None
     colour: str | None = None
+    problem: str | None = None
 
     @property
     def resolved_kind(self) -> str:
@@ -58,13 +62,17 @@ class Preview:
 
 @dataclass(frozen=True)
 class SheetMap:
-    """The regions to draw over one workbook.
+    """The regions to draw over one workbook, given as a path or as the workbook's bytes.
 
     ``details`` are extra lines shown with review requests, such as a schema path or version. ``scope``,
     when given, offers reviewers a checkbox with that text, for example ``Apply to every version``.
+
+    A map that does not fit its workbook is an error. With ``strict`` off it is drawn as far as it goes, so
+    a workbook whose layout changed can still be looked at: a table with values outside its labels is
+    marked with that problem, and a region on a sheet that the workbook lacks is left out.
     """
 
-    workbook: str | Path
+    workbook: str | Path | bytes
     regions: Sequence[Region]
     title: str | None = None
     subtitle: str | None = None
@@ -72,14 +80,19 @@ class SheetMap:
     details: Mapping[str, str] = field(default_factory=dict)
     scope: str | None = None
     preview: Mapping[str, Preview] = field(default_factory=dict)
+    strict: bool = True
+
+    @property
+    def workbook_name(self) -> str:
+        return (self.title or "Workbook") if isinstance(self.workbook, bytes) else Path(self.workbook).name
 
     @property
     def resolved_title(self) -> str:
-        return self.title or Path(self.workbook).stem
+        return self.title or Path(self.workbook_name).stem
 
     @property
     def resolved_key(self) -> str:
-        return self.key or self.resolved_title + "--" + Path(self.workbook).stem
+        return self.key or self.resolved_title + "--" + Path(self.workbook_name).stem
 
 
 def validate(sheet_map: SheetMap) -> None:
@@ -127,7 +140,7 @@ _PAGE_KEYS = {"layout", "review"}
 _LAYOUT_KEYS = {"sections", "rows", "columns", "wrap", "fit", "cells"}
 _FILE_KEYS = {"title", "maps"} | _PAGE_KEYS
 _MAP_KEYS = {"workbook", "regions", "title", "subtitle", "key", "details", "scope", "preview"}
-_REGION_KEYS = {"label", "ref", "kind", "columns", "rows", "colour"}
+_REGION_KEYS = {"label", "ref", "kind", "columns", "rows", "colour", "problem"}
 
 
 def load_map_file(path: str | Path) -> MapFile:
@@ -214,6 +227,7 @@ def _map_from(entry: Any, path: Path) -> SheetMap:
                 columns=_labels(item.get("columns"), path),
                 rows=_labels(item.get("rows"), path),
                 colour=item.get("colour"),
+                problem=item.get("problem"),
             )
         )
     preview = {}

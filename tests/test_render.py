@@ -10,7 +10,7 @@ import openpyxl
 from PIL import Image
 import yaml
 
-from sheetmap import Layout, Preview, Region, SheetMap, SheetmapError, check, load_map_file, render
+from sheetmap import Layout, Preview, Region, SheetMap, SheetmapError, check, draw, load_map_file, render
 from sheetmap.addressing import parse_reference
 from sheetmap.cli import main
 
@@ -192,6 +192,63 @@ class RenderTest(unittest.TestCase):
         output.unlink()
         render([self.map], output)
         render([self.map], output)
+
+
+class DrawTest(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.workbook = build_workbook(self.folder / "example.xlsx").read_bytes()
+
+    def test_draws_a_workbook_from_bytes_and_says_where_each_region_sits(self):
+        sheets = draw(SheetMap(self.workbook, [*REGIONS, Region("signals", "Raw Data!A1:D")], title="Assay"))
+        self.assertEqual([sheet.sheet for sheet in sheets], ["Summary", "Raw Data"])
+        summary = sheets[0]
+        with Image.open(io.BytesIO(summary.png)) as image:
+            self.assertEqual(image.size, (summary.width, summary.height))
+            standards = summary.regions[1]
+            corner = image.convert("RGB").getpixel((standards.left, standards.bottom))
+        self.assertEqual((standards.label, standards.area, standards.problem), ("standards", "A5:C6", None))
+        self.assertEqual(corner, (0x25, 0x63, 0xEB))
+        self.assertFalse(summary.cut)
+
+    def test_a_preview_limits_every_sheet_without_its_own(self):
+        sheet_map = SheetMap(self.workbook, [Region("signals", "Raw Data!A1:D")], title="Assay")
+        whole, limited = draw(sheet_map)[0], draw(sheet_map, preview=Preview(10, 5))[0]
+        self.assertLess(limited.height, whole.height)
+        self.assertEqual((whole.cut, limited.cut), (False, True))
+
+    def test_a_scaled_image_has_more_pixels_and_the_same_places(self):
+        sheet_map = SheetMap(self.workbook, REGIONS, title="Assay")
+        plain, sharp = draw(sheet_map)[0], draw(sheet_map, scale=2)[0]
+        with Image.open(io.BytesIO(sharp.png)) as image:
+            self.assertEqual(image.size, (plain.width * 2, plain.height * 2))
+        self.assertEqual((sharp.width, sharp.height), (plain.width, plain.height))
+        self.assertEqual(sharp.regions[0], plain.regions[0])
+        with self.assertRaisesRegex(SheetmapError, "Scale"):
+            draw(sheet_map, scale=0)
+
+    def test_a_problem_is_drawn_in_red_beside_its_label(self):
+        marked = draw(SheetMap(self.workbook, [Region("readings", "E5:E", problem="no value")], title="Assay"))[0]
+        region = marked.regions[0]
+        with Image.open(io.BytesIO(marked.png)) as image:
+            self.assertEqual(image.convert("RGB").getpixel((region.left, region.bottom)), (0xDC, 0x26, 0x26))
+        self.assertEqual(region.problem, "no value")
+
+    def test_a_workbook_that_no_longer_fits_can_still_be_drawn(self):
+        regions = [
+            Region("standards", "A5:C6", columns={"A": "standard_id"}),
+            Region("moved", "Results!A1"),
+            Region("assay_id", "B2"),
+        ]
+        with self.assertRaisesRegex(SheetmapError, "Column C of standards has values but no label"):
+            draw(SheetMap(self.workbook, regions[:1], title="Assay"))
+        (sheet,) = draw(SheetMap(self.workbook, regions, title="Assay", strict=False))
+        self.assertEqual([region.label for region in sheet.regions], ["standards", "assay_id"])
+        self.assertEqual(sheet.regions[0].problem, "Column C of standards has values but no label")
+
+    def test_bytes_that_are_no_workbook_are_reported(self):
+        with self.assertRaisesRegex(SheetmapError, "Cannot open Assay"):
+            draw(SheetMap(b"not a workbook", REGIONS, title="Assay"))
 
 
 class MapFileTest(unittest.TestCase):
