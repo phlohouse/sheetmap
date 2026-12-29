@@ -1,4 +1,5 @@
 import contextlib
+from datetime import datetime
 import hashlib
 import io
 import json
@@ -13,6 +14,7 @@ import yaml
 from sheetmap import Layout, Preview, Region, SheetMap, SheetmapError, check, draw, load_map_file, render
 from sheetmap.addressing import parse_reference
 from sheetmap.cli import main
+from sheetmap.draw import cell_text
 
 
 def build_workbook(path: Path) -> Path:
@@ -233,6 +235,25 @@ class DrawTest(unittest.TestCase):
         with Image.open(io.BytesIO(marked.png)) as image:
             self.assertEqual(image.convert("RGB").getpixel((region.left, region.bottom)), (0xDC, 0x26, 0x26))
         self.assertEqual(region.problem, "no value")
+
+    def test_a_problem_cell_is_red_and_the_rest_of_its_table_is_not(self):
+        table = Region("standards", "A5:C6", problem_cells={"C6": "'high' is not a number"})
+        (sheet,) = draw(SheetMap(self.workbook, [table], title="Assay"))
+        (region,) = sheet.regions
+        (cell,) = region.problem_cells
+        self.assertEqual((cell.ref, cell.problem, region.problem), ("C6", "'high' is not a number", None))
+        self.assertEqual((cell.right, cell.bottom), (region.right, region.bottom))
+        with Image.open(io.BytesIO(sheet.png)) as image:
+            pixels = image.convert("RGB")
+            self.assertEqual(pixels.getpixel((cell.left, cell.top + 5)), (0xDC, 0x26, 0x26))
+            self.assertEqual(pixels.getpixel((region.left, region.top)), (0x7C, 0x3A, 0xED))
+        with self.assertRaisesRegex(SheetmapError, "Problem cell 'D6' is not a cell of A5:C6"):
+            draw(SheetMap(self.workbook, [Region("standards", "A5:C6", problem_cells={"D6": "no"})]))
+
+    def test_dates_are_drawn_year_first(self):
+        sheet = openpyxl.Workbook().active
+        sheet["A1"], sheet["A2"] = datetime(2026, 12, 1), datetime(2026, 12, 1, 9, 30)
+        self.assertEqual([cell_text(sheet["A1"]), cell_text(sheet["A2"])], ["2026-12-01", "2026-12-01 09:30"])
 
     def test_a_workbook_that_no_longer_fits_can_still_be_drawn(self):
         regions = [

@@ -25,8 +25,23 @@ from sheetmap.page import GENERATOR, render_page
 
 
 @dataclass(frozen=True)
+class DrawnCell:
+    """One of a region's problem cells, measured like the region."""
+
+    ref: str
+    problem: str
+    left: int
+    top: int
+    right: int
+    bottom: int
+
+
+@dataclass(frozen=True)
 class DrawnRegion:
-    """Where a region sits on its sheet, and in the image, measured from the top left at scale 1."""
+    """Where a region sits on its sheet, and in the image, measured from the top left at scale 1.
+
+    ``problem_cells`` are those that the image shows: a preview can end above one.
+    """
 
     label: str
     ref: str
@@ -36,6 +51,7 @@ class DrawnRegion:
     top: int
     right: int
     bottom: int
+    problem_cells: list[DrawnCell]
 
 
 @dataclass(frozen=True)
@@ -70,14 +86,18 @@ def draw(sheet_map: SheetMap, *, preview: Preview | None = None, scale: int = 1)
             png = BytesIO()
             drawn.image.save(png, "PNG")
             width, height = (size // scale for size in drawn.image.size)
-            places = [_drawn_region(placed, box) for placed, box in drawn.boxes]
+            places = [_drawn_region(placed, box, drawn) for placed, box in drawn.boxes]
             sheets.append(DrawnSheet(sheet_name, png.getvalue(), width, height, drawn.truncated, places))
     return sheets
 
 
-def _drawn_region(placed: Placed, box: tuple[float, float, float, float]) -> DrawnRegion:
+def _drawn_region(placed: Placed, box: tuple[float, float, float, float], drawn: SheetImage) -> DrawnRegion:
     region = placed.region
-    return DrawnRegion(region.label, region.ref, area_text(*placed.area), placed.problem, *map(round, box))
+    cells = [
+        DrawnCell(ref, region.problem_cells[ref], *map(round, at))
+        for ref, at in drawn.problem_cells.get(region.label, {}).items()
+    ]
+    return DrawnRegion(region.label, region.ref, area_text(*placed.area), placed.problem, *map(round, box), cells)
 
 
 def render(
@@ -247,6 +267,7 @@ def _manifest_entry(sheet_map: SheetMap, sheet_name: str, drawn: SheetImage, png
                 "area": area_text(*tag.placed.area),
                 "axis_labels": [label.text for label in tag.placed.axis_labels],
                 "problem": tag.placed.problem,
+                "problem_cells": dict(tag.placed.region.problem_cells),
             }
             for tag in drawn.tags
         ],
