@@ -235,12 +235,12 @@ otherwise, so images can differ slightly between machines.
 Versions come from git tags. To release, put the new version in `RELEASE` and merge that change to `main`:
 
 ```bash
-make release-check VERSION=0.2.0   # optional: build locally at that version without tagging
-echo 0.2.0 > RELEASE               # then open a pull request and merge it
+make release-check VERSION=0.3.0   # optional: build locally at that version without tagging
+echo 0.3.0 > RELEASE               # then open a pull request and merge it
 ```
 
-The release workflow tags the merge commit `v0.2.0` and starts the publish workflow on that tag. It refuses a
+The release workflow tags the merge commit `v0.3.0` and starts the publish workflow on that tag. It refuses a
 version that is not newer than the latest tag, and does nothing if the tag exists. Publishing reruns CI, builds
 the sdist and wheel, uploads them to PyPI through trusted publishing (the `pypi` environment), and creates a
-GitHub release with the built files attached. `make release VERSION=0.2.0` tags and pushes from a local clone
+GitHub release with the built files attached. `make release VERSION=0.3.0` tags and pushes from a local clone
 instead.
