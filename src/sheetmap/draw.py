@@ -1,7 +1,7 @@
 """Place regions on a workbook, lay out a worksheet image and draw it."""
 
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, time
 
 from openpyxl.cell.cell import MergedCell
 from openpyxl.utils import get_column_letter
@@ -67,6 +67,7 @@ class SheetImage:
     rows_cut: bool
     cols_cut: bool
     boxes: list[tuple[Placed, tuple[float, float, float, float]]]
+    problem_cells: dict[str, dict[str, tuple[float, float, float, float]]]
 
 
 @dataclass(frozen=True)
@@ -348,6 +349,17 @@ def render_sheet(
         draw.rectangle(box, fill=(*rgb, 40 if placed.problem else 16), outline=placed.colour, width=2)
         boxes.append((placed, box))
 
+    problem_cells: dict[str, dict[str, tuple[float, float, float, float]]] = {}
+    red = tuple(int(PROBLEM_COLOUR[i : i + 2], 16) for i in (1, 3, 5))
+    for placed in regions:
+        for ref in placed.region.problem_cells:
+            at = parse_reference(ref)
+            if at.first_row > layout.rows:
+                continue
+            box = (x[at.first_col - 1], tops[at.first_row], x[at.first_col], bottoms[at.first_row])
+            draw.rectangle(box, fill=(*red, 40), outline=PROBLEM_COLOUR, width=2)
+            problem_cells.setdefault(placed.region.label, {})[ref] = box
+
     values_drawn = 0
     for row in range(1, layout.rows + 1):
         for col in range(1, layout.cols + 1):
@@ -388,6 +400,7 @@ def render_sheet(
         layout.rows_cut,
         layout.cols_cut,
         boxes,
+        problem_cells,
     )
 
 
@@ -398,9 +411,10 @@ def cell_text(cell) -> str:
     if isinstance(value, bool):
         return "TRUE" if value else "FALSE"
     if isinstance(value, datetime):
-        return value.strftime("%d/%m/%Y %H:%M" if value.time().isoformat() != "00:00:00" else "%d/%m/%Y")
+        # Year first, since 01/12/2026 is two different days depending on who reads it.
+        return value.strftime("%Y-%m-%d %H:%M") if value.time() != time() else value.date().isoformat()
     if isinstance(value, date):
-        return value.strftime("%d/%m/%Y")
+        return value.isoformat()
     if isinstance(value, float):
         return format(value, ".12g")
     return str(value)

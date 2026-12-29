@@ -8,7 +8,7 @@ from typing import Any
 
 import yaml
 
-from sheetmap.addressing import parse_reference
+from sheetmap.addressing import Reference, parse_reference
 from sheetmap.errors import SheetmapError
 from sheetmap.layout import Layout, check_layout
 
@@ -28,7 +28,8 @@ class Region:
     empty, so merged headers can share one label.
 
     ``problem`` marks a region that did not come out right, such as ``no value``: it is drawn in red, with
-    the text after its label.
+    the text after its label. ``problem_cells`` marks single cells inside a region that is otherwise right, by
+    address, such as ``{"B7": "'high' is not a number"}``: only those cells are red.
     """
 
     label: str
@@ -38,6 +39,7 @@ class Region:
     rows: Mapping[str, str] | None = None
     colour: str | None = None
     problem: str | None = None
+    problem_cells: Mapping[str, str] = field(default_factory=dict)
 
     @property
     def resolved_kind(self) -> str:
@@ -119,11 +121,21 @@ def validate(sheet_map: SheetMap) -> None:
             raise SheetmapError(f"Column labels must be keyed by column letter ({where})")
         if region.rows and not all(str(key).isdigit() for key in region.rows):
             raise SheetmapError(f"Row labels must be keyed by row number ({where})")
+        for cell in region.problem_cells:
+            place = parse_reference(cell)
+            if place.sheet not in (None, reference.sheet) or not place.is_cell or not _holds(reference, place):
+                raise SheetmapError(f"Problem cell {cell!r} is not a cell of {region.ref} ({where})")
         if region.colour and not _COLOUR.match(region.colour):
             raise SheetmapError(f"Colour for {where} must look like #1d4ed8")
     for sheet, preview in sheet_map.preview.items():
         if preview.rows < 1 or preview.columns < 1:
             raise SheetmapError(f"Preview for sheet {sheet!r} needs at least one row and column")
+
+
+def _holds(area: Reference, cell: Reference) -> bool:
+    return area.first_col <= cell.first_col <= area.last_col and (
+        area.first_row <= cell.first_row <= (area.last_row or cell.first_row)
+    )
 
 
 @dataclass(frozen=True)
@@ -140,7 +152,7 @@ _PAGE_KEYS = {"layout", "review"}
 _LAYOUT_KEYS = {"sections", "rows", "columns", "wrap", "fit", "cells"}
 _FILE_KEYS = {"title", "maps"} | _PAGE_KEYS
 _MAP_KEYS = {"workbook", "regions", "title", "subtitle", "key", "details", "scope", "preview"}
-_REGION_KEYS = {"label", "ref", "kind", "columns", "rows", "colour", "problem"}
+_REGION_KEYS = {"label", "ref", "kind", "columns", "rows", "colour", "problem", "problem_cells"}
 
 
 def load_map_file(path: str | Path) -> MapFile:
@@ -228,6 +240,7 @@ def _map_from(entry: Any, path: Path) -> SheetMap:
                 rows=_labels(item.get("rows"), path),
                 colour=item.get("colour"),
                 problem=item.get("problem"),
+                problem_cells=_labels(item.get("problem_cells"), path) or {},
             )
         )
     preview = {}
@@ -251,7 +264,7 @@ def _labels(value: Any, path: Path) -> dict[str, str] | None:
     if value is None:
         return None
     if not isinstance(value, dict):
-        raise SheetmapError(f"{path}: columns and rows must map a column letter or row number to a label")
+        raise SheetmapError(f"{path}: columns, rows and problem_cells must map a column, row or cell to a few words")
     return {str(key).upper(): str(label) for key, label in value.items()}
 
 

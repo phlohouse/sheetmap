@@ -65,8 +65,11 @@ A region can also take:
 - `colour`: a hex colour such as `#be123c`, overriding the colour for its kind.
 - `problem`: a few words such as `no value`. The region is then drawn in red, with the words after its
   label.
+- `problem_cells`: a few words for each single cell that is wrong, keyed by address, such as
+  `B7: "'high' is not a number"`. Only those cells are red, and the rest of the region keeps its colour.
 
-A label for one cell of a merged block highlights the whole block.
+A label for one cell of a merged block highlights the whole block. Dates are drawn year first, whatever the
+workbook's own format is, so that nobody takes a day for a month.
 
 A map file can set `layout` and `review` for the page, as described below. A map can also take:
 
@@ -203,7 +206,7 @@ render(
 ```
 
 `sheetmap.draw(sheet_map)` writes nothing. It returns each sheet as PNG bytes with its size and where every
-region sits in the image, for a program that shows the pictures itself. `workbook` can be the workbook's
+region and problem cell sits in the image, for a program that shows the pictures itself. `workbook` can be the workbook's
 bytes instead of a path, and `draw(sheet_map, preview=Preview(rows=200, columns=40))` limits every sheet.
 `scale=2` draws twice the pixels for the same size on screen.
 
